@@ -270,14 +270,14 @@ export async function fetchModelsForCurrentProvider(ctx: ChatContext): Promise<v
     ctx.tui.requestRender();
     return;
   }
+  // No key is not a reason to refuse: a local OpenAI-compatible server has
+  // none, and goose talks to it without one. The request goes out unauthenticated
+  // and a 401 from the server is reported with the env var that would fix it.
   if (!provider.authToken) {
-    const envHint = provider.apiKeyEnv || `${provider.name.replace(/^custom_/, "").toUpperCase()}_API_KEY`;
     ctx.transcript.addChild(new Text(
-      pc.yellow(`⚠ No API key for "${provider.name}" — set $${envHint} and retry.`),
+      pc.dim(`(no key for "${provider.name}" — asking without Authorization)`),
       1, 0,
     ));
-    ctx.tui.requestRender();
-    return;
   }
   ctx.transcript.addChild(new Text(pc.dim(`🔄 Fetching models from ${provider.baseUrl}…`), 1, 0));
   ctx.tui.requestRender();

@@ -564,7 +564,10 @@ export async function stepModel(state: WizardState): Promise<Step> {
       : providerCfg?.model ?? "";
 
     const supportsApiFetch = providerCfg?.engine === "openai" && !!providerCfg?.baseUrl;
-    const missingAuth = !providerCfg?.authToken && providerCfg?.apiKeyEnv;
+    // Only a hint: a provider that declares a key but resolves none may still be
+    // reachable unauthenticated (and a local server declares no key at all), so
+    // the fetch is offered either way and the server's 401 is what reports it.
+    const missingAuth = !providerCfg?.authToken && !!providerCfg?.apiKeyEnv;
 
     const modelOptions: { label: string; value: string; hint?: string }[] = [];
 
@@ -611,10 +614,10 @@ export async function stepModel(state: WizardState): Promise<Step> {
 
     if (supportsApiFetch) {
       modelOptions.push({
-        label: missingAuth ? pc.red("🔄 Fetch from API ⚠️") : pc.cyan("🔄 Fetch from API"),
+        label: missingAuth ? pc.yellow("🔄 Fetch from API ⚠️") : pc.cyan("🔄 Fetch from API"),
         value: "__api_fetch__",
         hint: missingAuth
-          ? pc.yellow(`Set $${providerCfg.apiKeyEnv} first`)
+          ? pc.yellow(`No $${providerCfg.apiKeyEnv} — trying without a key`)
           : providerCfg.baseUrl,
       });
     }

@@ -63,6 +63,16 @@ function extractContextLimit(model: any): number | undefined {
 // ─── OpenAI API model fetcher ────────────────────────────────────────────────
 
 /**
+ * The env var that would hold this provider's key when its JSON does not name
+ * one: goose's own convention is the FULL provider name uppercased, so
+ * `custom_localai` → `CUSTOM_LOCALAI_API_KEY` (stripping the `custom_` prefix
+ * produced `LOCALAI_API_KEY`, an env var nothing ever sets).
+ */
+function apiKeyEnvHint(provider: ProviderInfo): string {
+  return provider.apiKeyEnv || `${provider.name.toUpperCase()}_API_KEY`;
+}
+
+/**
  * Fetch the provider's model list without touching the terminal.
  *
  * The chat TUI drives its own rendering and owns the alternate screen, so it
@@ -71,26 +81,29 @@ function extractContextLimit(model: any): number | undefined {
  * spinner for the wizard.
  */
 export async function fetchModels(provider: ProviderInfo): Promise<ApiModelInfo[]> {
-  if (!provider.authToken) {
-    const envHint = provider.apiKeyEnv || `${provider.name.replace(/^custom_/, "").toUpperCase()}_API_KEY`;
-    throw new Error(
-      `No API key found for "${provider.name}". ` +
-      `Check that the ${envHint} environment variable is set.`
-    );
+  if (!provider.baseUrl) {
+    throw new Error(`"${provider.name}" has no base_url — it is not an HTTP provider, so it has no /v1/models to ask.`);
   }
 
-  const base = provider.baseUrl!.replace(/\/+$/, "");
+  // A provider without auth is normal: a local server (LocalAI, llama.cpp,
+  // vLLM, LM Studio) its JSON declares with `requires_auth: false`, empty
+  // `api_key_env` and no `headers.Authorization`. Such a fetch is sent without
+  // the header instead of refusing — goose itself talks to the same server
+  // without a key. When the server *does* want one, its 401 says so below.
+  const base = provider.baseUrl.replace(/\/+$/, "");
   const url = base.endsWith("/v1") ? `${base}/models` : `${base}/v1/models`;
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (provider.authToken) headers["Authorization"] = `Bearer ${provider.authToken}`;
 
   const response = await fetch(url, { headers, signal: AbortSignal.timeout(15_000) });
   if (response.status === 401 || response.status === 403) {
-    const envHint = provider.apiKeyEnv || `${provider.name.replace(/^custom_/, "").toUpperCase()}_API_KEY`;
+    const envHint = apiKeyEnvHint(provider);
     throw new Error(
       `Authentication failed (HTTP ${response.status}). ` +
-      `The API key for "${provider.name}" may be invalid or expired. ` +
-      `Check your $${envHint} environment variable.`
+      (provider.authToken
+        ? `The API key for "${provider.name}" may be invalid or expired. Check your $${envHint} environment variable.`
+        : `"${provider.name}" was asked without a key. Set $${envHint}, or add ` +
+          `"headers": {"Authorization": "Bearer <key>"} to ~/.config/goose/custom_providers/${provider.name}.json.`)
     );
   }
   if (!response.ok) throw new Error(`HTTP ${response.status}: ${response.statusText}`);
