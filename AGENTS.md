@@ -212,6 +212,18 @@ warns in the TUI and keeps the ACP default.
   the next text, and those used to leave empty `❮ Answer · 0 chars` bars. The whitespace is buffered
   in `ctx.pendingAnswer` and prefixes the first visible chunk; a message that never produces one
   stays hidden.
+- Generation speed in the status bar (`src/acp/token-speed.ts`, pure + unit-tested): `usage_update`
+  carries the cumulative context window (`used`/`size`) and no duration, so tokens/s cannot come
+  from the protocol — the chat times the arrival of the streamed chunks instead
+  (`noteStreamedOutput` in `chat-stream.ts`, answers and reasoning alike) and prints
+  `⚡ ~N tok/s` as a **fourth** part of `renderStatus`, after `provider/model`, `set: …` and the
+  token usage. A burst starts at the first output chunk and ends at a tool call, `finishTurn` or
+  `submitPrompt` (`endStreamBurst`): the measured figure stays on screen, the window restarts, and
+  `resetTranscript` clears the figure on a session switch. `MIN_SPEED_WINDOW_MS=400` suppresses the
+  meaningless first-chunk numbers and `SPEED_REFRESH_MS=250` caps repaints; tokens are estimated as
+  `chars/3.6` (no tokenizer dependency — each provider has its own vocabulary, so a bundled one
+  would be wrong for local models too), hence the leading `~`. The exact number needs `duration_ms`
+  upstream in block/goose.
 - **Steering** (`src/acp/steer.ts`, pure + unit-tested): Enter during a turn adds a user message to
   the *running* prompt (`_goose/unstable/session/steer`) instead of doing nothing — no second
   `session/prompt`, no cancel, no lost work. goose announces the turn through
