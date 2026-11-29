@@ -17,6 +17,7 @@ import { parseToolCommand } from "./tool-call-block";
 import { toolCallPayload, toolDetailFromRawInput } from "./tool-call-content";
 import { parseAvailableCommands } from "./slash-commands";
 import { beginTurn } from "./turn-separator";
+import { formatTokenSpeed, tokensPerSecond, SPEED_REFRESH_MS } from "./token-speed";
 import { answerLabel, formatCost, markdownTheme } from "./chat-context";
 import type { ChatContext } from "./chat-context";
 import type { SessionNotification } from "./types";
@@ -90,6 +91,11 @@ export function resetTranscript(ctx: ChatContext): void {
   // Null the streaming refs first: `closeThought`/`closeMessage` act on them,
   // and a discarded block must not be pushed into the (cleared) block lists.
   ctx.currentThought = null;
+  // The speed and the token count belong to the conversation, not the process:
+  // a session switch must not carry them into the new one.
+  endStreamBurst(ctx);
+  ctx.tokensPerSec = null;
+  usagePart = "";
   ctx.currentMd = null;
   ctx.streamBuffer = "";
   ctx.answerLabelLine = null;
@@ -195,17 +201,56 @@ export function dropSteer(ctx: ChatContext, entry: (typeof ctx.steerEntries)[num
 
 let usagePart = "";
 
+// ─── Tokens per second ───────────────────────────────────────────────────────
+
+/**
+ * Count a streamed output chunk towards the live speed estimate.
+ *
+ * Called for answers and for reasoning: both are the model decoding, and a
+ * reasoning model that spends 2k tokens thinking before two lines of answer
+ * would otherwise look instant. See ./token-speed.ts for why this is an
+ * estimate and not `usage_update` arithmetic.
+ */
+export function noteStreamedOutput(ctx: ChatContext, chars: number): void {
+  if (!Number.isFinite(chars) || chars <= 0) return;
+  const now = Date.now();
+  if (ctx.streamStartedAt === null) {
+    ctx.streamStartedAt = now;
+    ctx.streamChars = 0;
+  }
+  ctx.streamChars += chars;
+  const tps = tokensPerSecond(ctx.streamChars, now - ctx.streamStartedAt);
+  if (tps === null) return;
+  ctx.tokensPerSec = tps;
+  if (now - ctx.speedShownAt < SPEED_REFRESH_MS) return;
+  ctx.speedShownAt = now;
+  renderStatus(ctx);
+}
+
+/**
+ * The burst is over: a new tool call interrupted the model, or the turn ended.
+ * The measured figure stays on screen; only the window is discarded, so the
+ * next answer is timed from its own first chunk.
+ */
+export function endStreamBurst(ctx: ChatContext): void {
+  ctx.streamStartedAt = null;
+  ctx.streamChars = 0;
+  ctx.speedShownAt = 0;
+}
+
 // Status line: provider/model + token usage (kept as parts so usage updates
 // never wipe the model info).
 export function renderStatus(ctx: ChatContext): void {
   // The set decides the system prompt and the extension list, so its short
   // label sits with the pair it applies to (the header carries the long form).
   const setPart = ctx.currentSetLabel ? `set: ${ctx.currentSetLabel}` : "";
+  const speedPart = formatTokenSpeed(ctx.tokensPerSec);
   ctx.statusLine.setText(
     [
       pc.dim(`${ctx.currentProvider}/${ctx.currentModel}`),
       setPart ? pc.dim(setPart) : "",
       usagePart ? pc.dim(usagePart) : "",
+      speedPart ? pc.dim(speedPart) : "",
     ]
       .filter(Boolean)
       .join(pc.dim("  ")),
@@ -265,7 +310,9 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
         ctx.streamBuffer += text;
         // Counted per chunk (`[...s].length` per update): recounting the whole
         // buffer on every chunk would make a long answer quadratic.
-        ctx.answerChars += [...text].length;
+        const chunkChars = [...text].length;
+        ctx.answerChars += chunkChars;
+        noteStreamedOutput(ctx, chunkChars);
         ctx.answerLabelLine?.setText(answerLabel(ctx.answerChars));
         flushStream(ctx);
       }
@@ -320,6 +367,7 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
           ctx.transcript.addChild(ctx.currentThought);
         }
         ctx.currentThought.append(update.content.text);
+        noteStreamedOutput(ctx, [...String(update.content.text ?? "")].length);
         flushThought(ctx);
       }
       break;
@@ -346,6 +394,9 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
         ctx.toolCallBlocks.set(update.toolCallId, block);
         ctx.toolBlocks.push(block);
         ctx.transcript.addChild(block);
+        // The model stopped decoding to ask for a tool: close the tokens/sec
+        // window so the answer that follows is timed on its own.
+        endStreamBurst(ctx);
       }
       block.setTitle(title);
       block.setStatus(status);

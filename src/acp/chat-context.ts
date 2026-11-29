@@ -239,6 +239,23 @@ export interface ChatContext {
   /** Label of the block being streamed (`❮ Answer · N chars`), null when idle. */
   answerLabelLine: Text | null;
   answerChars: number;
+  /**
+   * When the first output chunk of the current burst arrived (ms). A burst is
+   * a run of `agent_message_chunk` / `agent_thought_chunk` without a tool call
+   * in between and ends with the turn: measuring inside it gives the decode
+   * speed instead of a turn average diluted by tool execution.
+   */
+  streamStartedAt: number | null;
+  /** Code points streamed in the current burst (answers + reasoning). */
+  streamChars: number;
+  /**
+   * Last measured generation speed in tokens/s (`./token-speed.ts`), or null
+   * before the first long enough burst. Survives the burst and the turn: the
+   * status bar keeps showing the last figure, like the token usage does.
+   */
+  tokensPerSec: number | null;
+  /** When the status bar was last repainted with a fresh estimate (ms). */
+  speedShownAt: number;
   currentThought: ThoughtBlock | null;
   thoughtBlocks: ThoughtBlock[];
   /**
@@ -385,6 +402,10 @@ export function createChatContext(opts: AcpChatOptions): ChatContext {
     pendingAnswer: "",
     answerLabelLine: null,
     answerChars: 0,
+    streamStartedAt: null,
+    streamChars: 0,
+    tokensPerSec: null,
+    speedShownAt: 0,
     currentThought: null,
     thoughtBlocks: [],
     turnsStarted: 0,

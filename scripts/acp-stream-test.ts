@@ -15,7 +15,7 @@
  */
 
 import assert from "node:assert/strict";
-import { Container } from "@earendil-works/pi-tui";
+import { Container, Text } from "@earendil-works/pi-tui";
 
 import { closeMessage, flushStream, handleSessionUpdate, hasVisibleAnswerText } from "../src/acp/chat-stream.ts";
 import type { ChatContext } from "../src/acp/chat-context.ts";
@@ -34,6 +34,7 @@ function makeContext(): { ctx: ChatContext; fake: FakeContext } {
   const fake: FakeContext = { transcript, renderCount: 0 };
   const ctx = {
     transcript,
+    statusLine: new Text(""),
     tui: { requestRender: () => { fake.renderCount++; } },
     lastAgentActivity: 0,
     // Streaming state
@@ -43,6 +44,10 @@ function makeContext(): { ctx: ChatContext; fake: FakeContext } {
     pendingAnswer: "",
     answerLabelLine: null,
     answerChars: 0,
+    streamStartedAt: null,
+    streamChars: 0,
+    tokensPerSec: null,
+    speedShownAt: 0,
     // Closers
     currentThought: null,
     thoughtBlocks: [],

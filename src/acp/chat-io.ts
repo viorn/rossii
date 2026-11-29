@@ -20,6 +20,7 @@ import {
   closeUser,
   closeToolBlocks,
   dropSteer,
+  endStreamBurst,
   markSteerQueued,
 } from "./chat-stream";
 import { cancelAllPermissions } from "./chat-handlers";
@@ -228,6 +229,9 @@ export function finishTurn(ctx: ChatContext, turnError?: string): void {
   closeThought(ctx);
   closeMessage(ctx);
   closeToolBlocks(ctx);
+  // The turn is over: the measured speed stays on the status bar, but the
+  // window closes so the next turn is timed from its own first chunk.
+  endStreamBurst(ctx);
   abandonPendingSteers(ctx, "steer not delivered (the turn ended)");
   if (turnError && !ctx.agentDead) {
     ctx.transcript.addChild(new Text(pc.red(`⚠ ${turnError}`), 1, 0));
@@ -256,6 +260,8 @@ export async function submitPrompt(ctx: ChatContext, text: string, attempt = 0):
   ctx.streamBuffer = "";
   ctx.answerLabelLine = null;
   ctx.answerChars = 0;
+  ctx.streamStartedAt = null;
+  ctx.streamChars = 0;
   ctx.currentThought = null;
   closeUser(ctx);
   ctx.toolCallBlocks.clear();
