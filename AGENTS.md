@@ -524,6 +524,12 @@ on glibc ≥ 2.17 x86_64 (centos:7, debian:8, ubuntu:16.04, debian:11 verified);
 AVX2. Builds are reproducible for the same outfile name and Bun — the name is embedded in the
 executable, so a differently named output hashes differently.
 
+`.bun-version` (currently 1.4.5) is the toolchain both CI workflows use, and it is meant to equal
+the `bun` installed on the development machine: a release asset built from the same commit then
+matches a local `bash build.sh` byte for byte (verified for 3.7.0 — binary and `.sha256`). Bumping
+one without the other reintroduces the CI/local drift, which used to show up as a 26% size
+difference (bun 1.4.0 → 83.4 MB vs 1.4.4 → 105 MB).
+
 ## Navigation
 
 - **Esc** at any prompt: go back one step
