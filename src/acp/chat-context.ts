@@ -22,6 +22,7 @@ import type { ThoughtBlock } from "./thought";
 import type { ToolCallBlock } from "./tool-call-block";
 import type { ToolsGroup } from "./tools-group";
 import type { WorkingGroup } from "./working-group";
+import type { UserMessage } from "./user-message";
 import { parseBlockMode, type BlockMode } from "./block-mode";
 import type { GooseCommand } from "./slash-commands";
 import { buildTimeouts } from "./timeout-state";
@@ -266,7 +267,7 @@ export interface ChatContext {
    * without one (see ./turn-separator.ts).
    */
   turnsStarted: number;
-  userLine: Text | null;
+  userLine: UserMessage | null;
   userBuffer: string;
   userMessageId: string | null;
   toolCallBlocks: Map<string, ToolCallBlock>;

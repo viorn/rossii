@@ -19,6 +19,7 @@ import { WorkingGroup } from "./working-group";
 import { toolCallPayload, toolDetailFromRawInput } from "./tool-call-content";
 import { parseAvailableCommands } from "./slash-commands";
 import { beginTurn } from "./turn-separator";
+import { UserMessage } from "./user-message";
 import { formatTokenSpeed, tokensPerSecond, SPEED_REFRESH_MS } from "./token-speed";
 import { answerLabel, formatCost, markdownTheme } from "./chat-context";
 import type { ChatContext } from "./chat-context";
@@ -401,13 +402,13 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
           // a resumed conversation exactly as it did live. A steer (`sId`) is
           // part of the turn it was sent into, not a new one.
           if (!sId) beginTurn(ctx);
-          ctx.userLine = new Text("", 1, 0);
+          ctx.userLine = new UserMessage("");
           ctx.transcript.addChild(ctx.userLine);
           ctx.userBuffer = "";
           ctx.userMessageId = messageId;
         }
         ctx.userBuffer += update.content.text;
-        ctx.userLine.setText(pc.bold(`❯ ${ctx.userBuffer}`));
+        ctx.userLine.setText(ctx.userBuffer);
         ctx.tui.requestRender();
       }
       break;

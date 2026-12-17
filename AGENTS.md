@@ -149,7 +149,7 @@ warns in the TUI and keeps the ACP default.
   `tool-call-content.ts` (the collapsible thinking and tool blocks) ,
   `tools-group.ts` (the foldable `Tools · N` node grouping consecutive tool calls),
   `working-group.ts` (the per-segment `Working` node wrapping every thought burst and
-  every `Tools · N` group before the answer)
+  every `Tools · N` group before the answer), `user-message.ts` (the `▌` user-message block)
 - The chat itself is one module per responsibility, all sharing a `ChatContext`
   (`chat-context.ts`: the mutable state, themes, constants, `createChatContext`):
   `chat.ts` (~120 lines) only orchestrates — spawns `goose acp`, builds the context and
@@ -171,8 +171,9 @@ warns in the TUI and keeps the ACP default.
   `ROSSII_CHAT_MAIN_SCREEN=1` switches back to `TuiMainScreen` (inline; the terminal owns
   scrollback, so any repaint — spinner, streamed chunk — pulls the view to the bottom)
 - Turn separator (`src/acp/turn-separator.ts`, unit-tested): `beginTurn(ctx)` draws a dim dashed
-  rule (`┈` × width, 256-colour 242, one-column indent) before every turn after the first and bumps
-  `ctx.turnsStarted`. Called from `submitPrompt` (live, next to the `❯ …` echo) and from the
+  rule (`┈` × width, 256-colour 242, one-column indent) with the turn's local `YYYY-MM-DD HH:MM`
+  centred (`┈┈ 2026-12-18 00:43 ┈┈`; a narrow viewport drops the date, then the label) before every
+  turn after the first and bumps `ctx.turnsStarted`. Called from `submitPrompt` (live, next to the `❯ …` echo) and from the
   `user_message_chunk` replay path in `chat-stream.ts` — but NOT for a steer (`steerChunkId`), which
   belongs to the turn it was sent into. It is a `Component`, not a `Text`, because only
   `render(width)` knows the transcript width (alternate screen vs inline, terminal resize).
@@ -181,6 +182,11 @@ warns in the TUI and keeps the ACP default.
   residue and `turnsStarted`), so a conversation never inherits the previous session's state
   and the first exchange of any session goes without a separator; a fork keeps the on-screen
   transcript, because the fork's stored history is a copy of exactly what is displayed.
+- User message (`src/acp/user-message.ts`, unit-tested): every question is a `UserMessage`
+  component — cyan `▌` gutter on every wrapped line, bold text with a one-column indent; the live
+  path (`submitPrompt` in `chat-io.ts`) and the replay path (`user_message_chunk` in
+  `chat-stream.ts`, `ctx.userLine`) both build it, and `setText` streams the replayed chunks.
+  Provisional queue/steer lines (`⧗ queued…`, `⤴ steering…`) stay plain dim `Text` lines.
 - Collapsible blocks (`src/acp/block-mode.ts`, pure + unit-tested): `ROSSII_ACP_BLOCKS` decides the
   **automatic** expanded state of the thought blocks and the tool-call blocks — `live` (`1`)
   expanded while chunks arrive and collapsed on `setFinished()`, `open` (`2`) always expanded,
@@ -508,8 +514,9 @@ warns in the TUI and keeps the ACP default.
   `session-config.ts`, `steer.ts`, `slash-commands.ts`, `command-complete.ts`,
   `model-options.ts`, the overlay components, the tool-call block + its
   `tool-call-content.ts` wire mapping, the streaming renderer (`scripts/acp-stream-test.ts`),
-  the tool-call group (`scripts/acp-tools-group-test.ts`) and the `Working` node
-  (`scripts/acp-working-group-test.ts`),
+  the tool-call group (`scripts/acp-tools-group-test.ts`), the `Working` node
+  (`scripts/acp-working-group-test.ts`) and the user-message block
+  (`scripts/acp-user-message-test.ts`),
   the db-backed session listing, and
   `scripts/worktree-test.ts` (real git in a temp repo: create/resume, dirty refusal,
   merged vs unmerged branch, path with spaces, no nested worktree) and
