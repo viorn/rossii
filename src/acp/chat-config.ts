@@ -16,7 +16,7 @@ import { getAllSessions } from "../sessions";
 import { isInsideGitRepo, getProjectSessionDirs } from "../worktree";
 import { applySessionConfig, optionValue } from "./session-config";
 import { changeSet, changeSession, newSession, forkCurrentSession, renameCurrentSession, promptRename } from "./chat-session";
-import { toggleAllThoughts, toggleAllTools, renderHeader, renderStatus } from "./chat-stream";
+import { toggleAllThoughts, toggleAllTools, toggleAllWork, renderHeader, renderStatus } from "./chat-stream";
 import { persistSelection } from "./chat-extensions";
 import { framed } from "./chat-handlers";
 import { promptInEditor, queuePrompt, submitPrompt } from "./chat-io";
@@ -573,7 +573,7 @@ function showTimeoutPresets(ctx: ChatContext, kind: TimeoutKind): void {
  */
 export function showCommandsHelp(ctx: ChatContext): void {
   ctx.transcript.addChild(new Text(
-    pc.dim("The chat: ") + "/config /model /provider /set /session /rename /fork /think /tool /timeout /edit /fetch /help",
+    pc.dim("The chat: ") + "/config /model /provider /set /session /rename /fork /think /tool /work /timeout /edit /fetch /help",
     1, 0,
   ));
   ctx.transcript.addChild(new Text(
@@ -670,6 +670,9 @@ export async function handleCommand(ctx: ChatContext, text: string): Promise<voi
       return;
     case "tool":
       toggleAllTools(ctx, args);
+      return;
+    case "work":
+      toggleAllWork(ctx, args);
       return;
     case "help":
       showCommandsHelp(ctx);

@@ -150,6 +150,12 @@ export interface ToolCallBlockOptions {
    * expanded while streaming and after it finished. Defaults to `closed`.
    */
   mode?: BlockMode;
+  /**
+   * Left indent of every line. Defaults to the transcript's one column; a
+   * block inside a `ToolsGroup` passes 0 because the group supplies the tree
+   * prefix instead.
+   */
+  indent?: number;
 }
 
 export class ToolCallBlock implements Component {
@@ -173,11 +179,13 @@ export class ToolCallBlock implements Component {
   private onToggle?: (expanded: boolean) => void;
   private clickable: boolean;
   private mode: BlockMode;
+  private indent: number;
 
   constructor(options?: ToolCallBlockOptions) {
     this.onToggle = options?.onToggle;
     this.clickable = options?.clickable ?? true;
     this.mode = options?.mode ?? DEFAULT_BLOCK_MODE;
+    this.indent = options?.indent ?? INDENT;
     this.expanded = startsExpanded(this.mode);
   }
 
@@ -289,9 +297,9 @@ export class ToolCallBlock implements Component {
    * line at the right edge, which would eat the counters and the hint.
    */
   render(width: number): string[] {
-    const inner = Math.max(1, width - INDENT);
+    const margin = " ".repeat(this.indent);
+    const inner = Math.max(1, width - this.indent);
     const bodyWidth = Math.max(1, inner - DETAIL_INDENT);
-    const margin = " ".repeat(INDENT);
     const detail = this.detailLines(bodyWidth).map((line) => `${" ".repeat(DETAIL_INDENT)}${line}`);
 
     const lines = [this.renderBar(inner), ...detail];

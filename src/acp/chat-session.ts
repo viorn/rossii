@@ -21,7 +21,7 @@ import {
   noteExtensionWarning,
   persistSelection,
 } from "./chat-extensions";
-import { closeThought, closeMessage, closeUser, resetTranscript, renderHeader, renderStatus } from "./chat-stream";
+import { closeThought, closeMessage, closeUser, closeWorkingSegment, resetTranscript, renderHeader, renderStatus } from "./chat-stream";
 import { resyncTimeouts } from "./timeout-state";
 import type { ChatContext } from "./chat-context";
 import type { AcpChatOptions } from "./chat-context";
@@ -139,6 +139,7 @@ async function setupResumedSession(ctx: ChatContext, opts: AcpChatOptions): Prom
   closeUser(ctx);
   closeMessage(ctx);
   closeThought(ctx);
+  closeWorkingSegment(ctx);
   if (ctx.exactSet || ctx.profilePlan) {
     await reconcileSessionExtensions(ctx, ctx.sessionId);
     if (ctx.profilePlan && ctx.profilePlan.unsupported.length > 0) {

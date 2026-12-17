@@ -57,6 +57,10 @@ function makeContext(): { ctx: ChatContext; fake: FakeContext } {
     // Tool calls
     toolCallBlocks: new Map(),
     toolBlocks: [],
+    currentToolGroup: null,
+    toolGroups: [],
+    currentWorkGroup: null,
+    workGroups: [],
     blockMode: "closed",
     altScreen: true,
     busy: false,

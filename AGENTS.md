@@ -146,7 +146,10 @@ warns in the TUI and keeps the ACP default.
   `overlay.ts` (framed / searchable lists),
   `timeouts.ts` (turn watchdogs: parsing, precedence, `planIdleAction`), `timeout-state.ts`
   (which layer won: env / project / set), `thought.ts` · `tool-call-block.ts` ·
-  `tool-call-content.ts` (the collapsible thinking and tool blocks)
+  `tool-call-content.ts` (the collapsible thinking and tool blocks) ,
+  `tools-group.ts` (the foldable `Tools · N` node grouping consecutive tool calls),
+  `working-group.ts` (the per-segment `Working` node wrapping every thought burst and
+  every `Tools · N` group before the answer)
 - The chat itself is one module per responsibility, all sharing a `ChatContext`
   (`chat-context.ts`: the mutable state, themes, constants, `createChatContext`):
   `chat.ts` (~120 lines) only orchestrates — spawns `goose acp`, builds the context and
@@ -257,6 +260,43 @@ warns in the TUI and keeps the ACP default.
   the user toggled it by hand; `closeToolBlocks()` marks live blocks finished on `finishTurn`,
   agent exit and after the `session/load` replay, so a resumed conversation has no block stuck on
   "in progress".
+- The working part of a segment is one tree node: `src/acp/working-group.ts`
+  (`WorkingGroup`) wraps every thought burst and every `Tools · N` group that happened
+  before the answer into a single root-level node:
+
+  ```
+  ❯ do something
+  ▾ Working · Thoughts: 34 chars · Tools: ✅ 2 · ❌ 1 · click to collapse
+    ├─ ▾ 💭 Thought · 21 chars · click to collapse
+    ├─ ▾ Tools · 3 · ✅ 2 · ❌ 1 · click to collapse
+    └─ ▾ 💭 Thought · 13 chars · click to collapse
+  ❮ Answer · 7 chars
+  ```
+
+  The bar sums the thought chars and aggregates the tool statuses (each part shows only
+  when such a child exists); collapsing hides the whole working part. The answer stays
+  outside and is not foldable. A segment boundary — a visible answer, a user message
+  (replay/steer), `finishTurn`, `submitPrompt`, `resetTranscript` — closes the node
+  (`closeWorkingSegment()` = `closeToolGroup()` + `closeWorkGroup()` in `chat-stream.ts`),
+  so a tool call after an answer opens a fresh `Working` node. A segment with only an
+  answer creates no `Working` node.
+- Tools are grouped inside `Working`: `src/acp/tools-group.ts` (`ToolsGroup`) wraps every
+  run of consecutive tool calls into one `▸ Tools · N · ✅ 2 · ❌ 1` node. Both wrappers
+  render their children under a tree prefix (`  ├─ ` / `  └─ `, continuation `  │  ` /
+  `     `, 5 columns — `PREFIX_WIDTH`; children render with `indent: 0`), shrink the child
+  width and route `handleMouse` by their own line geometry (Container cannot delegate
+  through a wrapper with prefixes). A new thought burst closes the `Tools · N` group but
+  not the `Working` node (the thought joins the same segment); a visible answer / user
+  message / turn end closes both.
+  `ROSSII_ACP_BLOCKS` drives both wrappers and the leaves (`closed` default = folded;
+  `live` opens while content arrives and folds on `setFinished()`; `open`/`done` as for
+  blocks), and a manual toggle outranks it: click on a bar, `/work [toggle|expand|collapse]
+  [all]` for the `Working` nodes, `/tool group [toggle|expand|collapse] [all]` for
+  `Tools · N`, `/think` / `/tool` for the leaves. `/think expand` and `/tool group expand`
+  (and `/tool expand`) open the collapsed `Working` ancestor first (`reveal*` helpers in
+  `chat-stream.ts`), so a hidden target is never toggled invisibly. Tests:
+  `scripts/acp-tools-group-test.ts` and `scripts/acp-working-group-test.ts` (component,
+  mouse, modes, nesting and stream grouping, `/work` `/tool` `/think` commands).
 - Session sets in chat mode (verified live on goose 1.50.0 and 1.57.0 via the probes described in
   `plans/acp-mode-review5.md`):
   - builtins → `goose acp --with-builtin <names>` **and** `{type:"builtin",name}` entries in the
@@ -293,7 +333,7 @@ warns in the TUI and keeps the ACP default.
     empty text: clearing it with `mode: "set"` + empty text wiped the prompt that had
     just been applied (3.5.2 and earlier — the set's prompt never reached the agent)
 - **Slash commands** — rossii answers its own (`/config`, `/model`, `/provider`, `/set`,
-  `/session`, `/rename`, `/fork`, `/think`, `/tool`, `/timeout`, `/edit`, `/fetch`, `/help`) and sends
+  `/session`, `/rename`, `/fork`, `/think`, `/tool`, `/work`, `/timeout`, `/edit`, `/fetch`, `/help`) and sends
   **everything else that starts with `/` to the agent as a plain prompt**, so goose's own
   commands work: `/compact`, `/clear`, `/status`, `/doctor`, `/goal`, `/grind`, `/prompts`,
   `/prompt`, `/skills` and the slash commands goose builds from recipes and skills (see
@@ -318,7 +358,7 @@ warns in the TUI and keeps the ACP default.
   prefix-then-substring, case-insensitive, names only: `/model ` (with a space) closes the
   menu. Nothing is gated by it — it is a shortcut for typing, not a filter
 - **Live configuration** — no restart: slash commands typed into the composer
-  (`/config`, `/provider`, `/model`, `/set`, `/session`, `/rename`, `/fork`, `/think`, `/tool`, `/effort`) plus `SelectList`
+  (`/config`, `/provider`, `/model`, `/set`, `/session`, `/rename`, `/fork`, `/think`, `/tool`, `/work`, `/effort`) plus `SelectList`
   overlays. `showMenu()` refuses to stack a menu on a permission prompt or another menu:
   - provider/model → `session/set_config_option`; the response's `configOptions` are kept, and
   - provider/model → `session/set_config_option`; the response's `configOptions` are kept, and
@@ -468,6 +508,8 @@ warns in the TUI and keeps the ACP default.
   `session-config.ts`, `steer.ts`, `slash-commands.ts`, `command-complete.ts`,
   `model-options.ts`, the overlay components, the tool-call block + its
   `tool-call-content.ts` wire mapping, the streaming renderer (`scripts/acp-stream-test.ts`),
+  the tool-call group (`scripts/acp-tools-group-test.ts`) and the `Working` node
+  (`scripts/acp-working-group-test.ts`),
   the db-backed session listing, and
   `scripts/worktree-test.ts` (real git in a temp repo: create/resume, dirty refusal,
   merged vs unmerged branch, path with spaces, no nested worktree) and

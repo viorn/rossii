@@ -14,6 +14,8 @@ import { ThoughtBlock } from "./thought";
 import { parseThoughtCommand } from "./thought";
 import { ToolCallBlock } from "./tool-call-block";
 import { parseToolCommand } from "./tool-call-block";
+import { ToolsGroup } from "./tools-group";
+import { WorkingGroup } from "./working-group";
 import { toolCallPayload, toolDetailFromRawInput } from "./tool-call-content";
 import { parseAvailableCommands } from "./slash-commands";
 import { beginTurn } from "./turn-separator";
@@ -53,6 +55,52 @@ export function closeThought(ctx: ChatContext): void {
  * Close every tool block that is still live. A cancelled turn, a dead agent
  * or a replayed history must not leave a block stuck at "in progress".
  */
+/**
+ * Close the current `Tools · N` group: the segment it belonged to ended (a new
+ * thought, an answer, a user message or the turn end). The next tool call
+ * opens a fresh group instead of joining the closed one.
+ */
+export function closeToolGroup(ctx: ChatContext): void {
+  if (!ctx.currentToolGroup) return;
+  ctx.currentToolGroup.setFinished();
+  ctx.currentToolGroup = null;
+}
+
+/**
+ * Close the current `Working` node: the answer (or a user message / turn end)
+ * ended the working segment. The next thought or tool call opens a new
+ * `Working` node, so it appears after the answer in the transcript.
+ */
+export function closeWorkGroup(ctx: ChatContext): void {
+  if (!ctx.currentWorkGroup) return;
+  ctx.currentWorkGroup.setFinished();
+  ctx.currentWorkGroup = null;
+}
+
+/**
+ * The `Working` node of the current segment, created (and added to the
+ * transcript) on its first thought or tool call. A thought followed by tools
+ * followed by another thought all live in one `Working` node.
+ */
+function ensureWorkGroup(ctx: ChatContext): WorkingGroup {
+  if (ctx.currentWorkGroup) return ctx.currentWorkGroup;
+  const group = new WorkingGroup({
+    onToggle: () => ctx.tui.requestRender(),
+    clickable: ctx.altScreen,
+    mode: ctx.blockMode,
+  });
+  ctx.currentWorkGroup = group;
+  ctx.workGroups.push(group);
+  ctx.transcript.addChild(group);
+  return group;
+}
+
+/** Close both working layers (tool group + Working node) at a segment boundary. */
+export function closeWorkingSegment(ctx: ChatContext): void {
+  closeToolGroup(ctx);
+  closeWorkGroup(ctx);
+}
+
 export function closeToolBlocks(ctx: ChatContext): void {
   for (const block of ctx.toolCallBlocks.values()) {
     if (!block.isFinished) block.setFinished();
@@ -107,6 +155,11 @@ export function resetTranscript(ctx: ChatContext): void {
   ctx.userMessageId = null;
   ctx.thoughtBlocks = [];
   ctx.toolCallBlocks.clear();
+  ctx.toolBlocks = [];
+  ctx.currentToolGroup = null;
+  ctx.toolGroups = [];
+  ctx.currentWorkGroup = null;
+  ctx.workGroups = [];
   ctx.turnsStarted = 0;
   // Steers belong to a turn of the previous conversation; a switch refuses
   // while a turn runs, so nothing live is here — drop the residue.
@@ -296,6 +349,9 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
             text = ctx.pendingAnswer + text;
             ctx.pendingAnswer = "";
           }
+          // A visible answer ends the working segment: the next tool call (if
+          // any) opens a fresh `Working` node after the answer.
+          closeWorkingSegment(ctx);
           // The label rides above the markdown in the same container, so the
           // streaming block reports its size live (`❮ Answer · N chars`),
           // exactly like the thought bar.
@@ -333,6 +389,9 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
         // one message are merged into a single line.
         closeThought(ctx);
         closeMessage(ctx);
+        // A user message (live replay or a delivered steer) starts a new
+        // segment: a later tool call must not join the previous group.
+        closeWorkingSegment(ctx);
         const messageId = sId ?? (typeof update.messageId === "string" ? update.messageId : null);
         if (ctx.userLine && messageId && ctx.userMessageId && messageId !== ctx.userMessageId) {
           closeUser(ctx);
@@ -356,6 +415,11 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
     case "agent_thought_chunk": {
       if (update.content?.type === "text") {
         if (!ctx.currentThought) {
+          // A new reasoning burst starts a new tool group: close the one that
+          // belonged to the previous thought/tool run (the Working node stays
+          // open — the thought joins the same segment).
+          closeToolGroup(ctx);
+          const workGroup = ensureWorkGroup(ctx);
           ctx.currentThought = new ThoughtBlock({
             onToggle: () => ctx.tui.requestRender(),
             // Only the alternate screen captures the mouse; on the main screen
@@ -363,8 +427,10 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
             clickable: ctx.altScreen,
             // `ROSSII_ACP_BLOCKS`: live / open / done / closed.
             mode: ctx.blockMode,
+            // The tree prefix is drawn by the WorkingGroup.
+            indent: 0,
           });
-          ctx.transcript.addChild(ctx.currentThought);
+          workGroup.addChild(ctx.currentThought);
         }
         ctx.currentThought.append(update.content.text);
         noteStreamedOutput(ctx, [...String(update.content.text ?? "")].length);
@@ -389,11 +455,29 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
         clickable: ctx.altScreen,
         // `ROSSII_ACP_BLOCKS`: live / open / done / closed.
         mode: ctx.blockMode,
+        // The tree prefix is drawn by the ToolsGroup, not by the leaf.
+        indent: 0,
       });
       if (!existing) {
         ctx.toolCallBlocks.set(update.toolCallId, block);
         ctx.toolBlocks.push(block);
-        ctx.transcript.addChild(block);
+        // Consecutive tool calls share one `Tools · N` node; a boundary (new
+        // thought, answer, user message, turn end) closed the previous group.
+        let group = ctx.currentToolGroup;
+        if (!group) {
+          const workGroup = ensureWorkGroup(ctx);
+          group = new ToolsGroup({
+            onToggle: () => ctx.tui.requestRender(),
+            clickable: ctx.altScreen,
+            mode: ctx.blockMode,
+            // The tree prefix is drawn by the WorkingGroup.
+            indent: 0,
+          });
+          ctx.currentToolGroup = group;
+          ctx.toolGroups.push(group);
+          workGroup.addChild(group);
+        }
+        group.addChild(block);
         // The model stopped decoding to ask for a tool: close the tokens/sec
         // window so the answer that follows is timed on its own.
         endStreamBurst(ctx);
@@ -477,18 +561,86 @@ export function toggleAllThoughts(ctx: ChatContext, args: string[]): void {
   }
   const targets = command.all ? blocks : [blocks[blocks.length - 1]];
   for (const block of targets) {
+    if (command.action === "collapse") {
+      block.setExpanded(false);
+      continue;
+    }
+    // A thought hidden under a collapsed Working node must not be toggled invisibly.
+    revealThoughtWorkGroup(ctx, block);
     if (command.action === "expand") block.setExpanded(true);
-    else if (command.action === "collapse") block.setExpanded(false);
     else block.toggle();
   }
   ctx.tui.requestRender();
 }
 
-export function toggleAllTools(ctx: ChatContext, args: string[]): void {
+/** Open the `Working` node that hides a thought (`/think` on a hidden block). */
+function revealThoughtWorkGroup(ctx: ChatContext, block: ThoughtBlock): void {
+  for (const work of ctx.workGroups) {
+    if (!work.hasChild(block)) continue;
+    if (!work.isExpanded) work.setExpanded(true);
+    return;
+  }
+}
+
+/** Open the `Working` node that hides a `Tools · N` group. */
+function revealWorkGroupForToolGroup(ctx: ChatContext, group: ToolsGroup): void {
+  for (const work of ctx.workGroups) {
+    if (!work.hasChild(group)) continue;
+    if (!work.isExpanded) work.setExpanded(true);
+    return;
+  }
+}
+
+/** Open both `Working` and `Tools · N` around `block` (when `/tool` targets a hidden leaf). */
+function revealToolGroup(ctx: ChatContext, block: ToolCallBlock): void {
+  for (const group of ctx.toolGroups) {
+    if (!group.hasChild(block)) continue;
+    revealWorkGroupForToolGroup(ctx, group);
+    if (!group.isExpanded) group.setExpanded(true);
+    return;
+  }
+}
+
+/** `/tool group [toggle|expand|collapse] [all]` — the group nodes themselves. */
+export function toggleAllToolGroups(ctx: ChatContext, args: string[]): void {
   const command = parseToolCommand(args);
   if (!command) {
     ctx.transcript.addChild(new Text(
-      pc.yellow("⚠ Usage: /tool [toggle|expand|collapse] [all]"),
+      pc.yellow("⚠ Usage: /tool group [toggle|expand|collapse] [all]"),
+      1, 0,
+    ));
+    ctx.tui.requestRender();
+    return;
+  }
+  const groups = ctx.toolGroups;
+  if (groups.length === 0) {
+    ctx.transcript.addChild(new Text(pc.dim("No tool groups in this conversation yet."), 1, 0));
+    ctx.tui.requestRender();
+    return;
+  }
+  const targets = command.all ? groups : [groups[groups.length - 1]];
+  for (const group of targets) {
+    if (command.action === "collapse") {
+      group.setExpanded(false);
+      continue;
+    }
+    revealWorkGroupForToolGroup(ctx, group);
+    if (command.action === "expand") group.setExpanded(true);
+    else group.toggle();
+  }
+  ctx.tui.requestRender();
+}
+
+export function toggleAllTools(ctx: ChatContext, args: string[]): void {
+  // `/tool group …` addresses the `Tools · N` nodes; plain `/tool …` the leaves.
+  if (args[0] === "group") {
+    toggleAllToolGroups(ctx, args.slice(1));
+    return;
+  }
+  const command = parseToolCommand(args);
+  if (!command) {
+    ctx.transcript.addChild(new Text(
+      pc.yellow("⚠ Usage: /tool [toggle|expand|collapse] [all] · /tool group [toggle|expand|collapse] [all]"),
       1, 0,
     ));
     ctx.tui.requestRender();
@@ -502,9 +654,40 @@ export function toggleAllTools(ctx: ChatContext, args: string[]): void {
   }
   const targets = command.all ? blocks : [blocks[blocks.length - 1]];
   for (const block of targets) {
+    if (command.action === "collapse") {
+      block.setExpanded(false);
+      continue;
+    }
+    // A leaf hidden under collapsed groups must not be toggled invisibly.
+    revealToolGroup(ctx, block);
     if (command.action === "expand") block.setExpanded(true);
-    else if (command.action === "collapse") block.setExpanded(false);
     else block.toggle();
+  }
+  ctx.tui.requestRender();
+}
+
+/** `/work [toggle|expand|collapse] [all]` — the per-segment `Working` nodes. */
+export function toggleAllWork(ctx: ChatContext, args: string[]): void {
+  const command = parseToolCommand(args);
+  if (!command) {
+    ctx.transcript.addChild(new Text(
+      pc.yellow("⚠ Usage: /work [toggle|expand|collapse] [all]"),
+      1, 0,
+    ));
+    ctx.tui.requestRender();
+    return;
+  }
+  const groups = ctx.workGroups;
+  if (groups.length === 0) {
+    ctx.transcript.addChild(new Text(pc.dim("No working segments in this conversation yet."), 1, 0));
+    ctx.tui.requestRender();
+    return;
+  }
+  const targets = command.all ? groups : [groups[groups.length - 1]];
+  for (const group of targets) {
+    if (command.action === "expand") group.setExpanded(true);
+    else if (command.action === "collapse") group.setExpanded(false);
+    else group.toggle();
   }
   ctx.tui.requestRender();
 }
