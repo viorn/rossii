@@ -19,8 +19,10 @@ import { WorkingGroup } from "./working-group";
 import { toolCallPayload, toolDetailFromRawInput } from "./tool-call-content";
 import { parseAvailableCommands } from "./slash-commands";
 import { beginTurn } from "./turn-separator";
+import { UserMessage } from "./user-message";
 import { formatTokenSpeed, tokensPerSecond, SPEED_REFRESH_MS } from "./token-speed";
 import { answerLabel, formatCost, markdownTheme } from "./chat-context";
+import { setLoaderPhase } from "./loader";
 import type { ChatContext } from "./chat-context";
 import type { SessionNotification } from "./types";
 
@@ -31,7 +33,7 @@ import type { SessionNotification } from "./types";
  *
  * goose ends many turns with a whitespace chunk (`"\n\n"`), and every tool
  * call closes the answer that preceded it — creating a block for those chunks
- * left `❮ Answer · 0 chars` bars in the transcript.
+ * left `💬 Answer · 0 chars` bars in the transcript.
  */
 const INVISIBLE_TEXT = /[\s\u200b\u200c\u200d\u2060\ufeff]/g;
 
@@ -122,6 +124,7 @@ export function closeMessage(ctx: ChatContext): void {
   }
   ctx.answerLabelLine = null;
   ctx.answerChars = 0;
+  ctx.answerElapsedMs = null;
   ctx.pendingAnswer = "";
   ctx.currentMessageId = null;
 }
@@ -148,6 +151,8 @@ export function resetTranscript(ctx: ChatContext): void {
   ctx.streamBuffer = "";
   ctx.answerLabelLine = null;
   ctx.answerChars = 0;
+  ctx.answerElapsedMs = null;
+  ctx.answerWaitStartedAt = null;
   ctx.pendingAnswer = "";
   ctx.currentMessageId = null;
   ctx.userLine = null;
@@ -353,10 +358,14 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
           // any) opens a fresh `Working` node after the answer.
           closeWorkingSegment(ctx);
           // The label rides above the markdown in the same container, so the
-          // streaming block reports its size live (`❮ Answer · N chars`),
+          // streaming block reports its size live (`💬 Answer · N chars`),
           // exactly like the thought bar.
           const container = new Container();
-          ctx.answerLabelLine = new Text(answerLabel(0), 1, 0);
+          // The elapsed figure ticks with every chunk (from the prompt send to
+          // the latest chunk, so it ends up as the full generation time); it is
+          // absent when replaying history, where there is no turn clock.
+          ctx.answerElapsedMs = null;
+          ctx.answerLabelLine = new Text(answerLabel(0, ctx.answerElapsedMs), 1, 0);
           container.addChild(ctx.answerLabelLine);
           ctx.currentMd = new Markdown("", 1, 0, markdownTheme);
           container.addChild(ctx.currentMd);
@@ -364,12 +373,19 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
           ctx.answerChars = 0;
         }
         ctx.streamBuffer += text;
+        setLoaderPhase(ctx, "answering…");
         // Counted per chunk (`[...s].length` per update): recounting the whole
         // buffer on every chunk would make a long answer quadratic.
         const chunkChars = [...text].length;
         ctx.answerChars += chunkChars;
         noteStreamedOutput(ctx, chunkChars);
-        ctx.answerLabelLine?.setText(answerLabel(ctx.answerChars));
+        // The duration is recomputed on every chunk: the label line is being
+        // rewritten anyway, and the figure then covers the whole generation
+        // (wait for the first chunk + streaming), not just the wait.
+        ctx.answerElapsedMs = ctx.answerWaitStartedAt != null
+          ? Math.max(0, Date.now() - ctx.answerWaitStartedAt)
+          : null;
+        ctx.answerLabelLine?.setText(answerLabel(ctx.answerChars, ctx.answerElapsedMs));
         flushStream(ctx);
       }
       break;
@@ -401,19 +417,20 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
           // a resumed conversation exactly as it did live. A steer (`sId`) is
           // part of the turn it was sent into, not a new one.
           if (!sId) beginTurn(ctx);
-          ctx.userLine = new Text("", 1, 0);
+          ctx.userLine = new UserMessage("");
           ctx.transcript.addChild(ctx.userLine);
           ctx.userBuffer = "";
           ctx.userMessageId = messageId;
         }
         ctx.userBuffer += update.content.text;
-        ctx.userLine.setText(pc.bold(`❯ ${ctx.userBuffer}`));
+        ctx.userLine.setText(ctx.userBuffer);
         ctx.tui.requestRender();
       }
       break;
     }
     case "agent_thought_chunk": {
       if (update.content?.type === "text") {
+        setLoaderPhase(ctx, "thinking…");
         if (!ctx.currentThought) {
           // A new reasoning burst starts a new tool group: close the one that
           // belonged to the previous thought/tool run (the Working node stays
@@ -448,6 +465,14 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
       // status must not demote an already finished block back to "in progress".
       const status = update.status ?? existing?.status ?? "";
       const title = update.title ?? existing?.title ?? update.toolCallId;
+      // Spinner phase: the tool's short name while it runs, "thinking…" once
+      // it is done (the model resumes). `shell · printf hi` → `shell`.
+      if (status === "completed" || status === "failed") {
+        setLoaderPhase(ctx, "thinking…");
+      } else {
+        const toolName = title.split(" · ")[0] || title;
+        setLoaderPhase(ctx, `running ${toolName}…`);
+      }
       const block = existing ?? new ToolCallBlock({
         onToggle: () => ctx.tui.requestRender(),
         // Only the alternate screen captures the mouse; on the main screen the

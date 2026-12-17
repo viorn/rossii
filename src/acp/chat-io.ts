@@ -4,7 +4,7 @@
  *
  * Functions: attachEditorSubmit (the composer's Enter), promptInEditor,
  * externalEditorCommand, dispatchPrompt, submitPrompt, submitSteer, queuePrompt,
- * restoreDraft, abandonPendingSteers, finishTurn, setLoader, steerHint.
+ * restoreDraft, abandonPendingSteers, finishTurn (the loader lives in ./loader.ts).
  */
 
 import { spawn } from "node:child_process";
@@ -25,10 +25,12 @@ import {
   markSteerQueued,
 } from "./chat-stream";
 import { cancelAllPermissions } from "./chat-handlers";
+import { setLoader, setLoaderPhase } from "./loader";
 import { handleCommand } from "./chat-config";
 import { renameCurrentSession } from "./chat-session";
 import { beginTurn } from "./turn-separator";
 import { steerSession } from "./custom";
+import { UserMessage } from "./user-message";
 import type { ChatContext, PendingSteer } from "./chat-context";
 import type { PromptResponse } from "./types";
 
@@ -253,22 +255,26 @@ export async function submitPrompt(ctx: ChatContext, text: string, attempt = 0):
   ctx.activeRunId = null;
   ctx.lastAgentActivity = Date.now();
   if (attempt === 0) {
+    // The answer's elapsed time is measured from the prompt send.
+    ctx.answerWaitStartedAt = Date.now();
+    ctx.answerElapsedMs = null;
     // The dashed rule that closes the previous exchange, then this question.
     beginTurn(ctx);
-    ctx.transcript.addChild(new Text(pc.bold(`❯ ${text}`), 1, 0));
+    ctx.transcript.addChild(new UserMessage(text));
   }
   ctx.currentMd = null;
   ctx.currentMessageId = null;
   ctx.streamBuffer = "";
   ctx.answerLabelLine = null;
   ctx.answerChars = 0;
+  ctx.answerElapsedMs = null;
   ctx.streamStartedAt = null;
   ctx.streamChars = 0;
   ctx.currentThought = null;
   closeWorkingSegment(ctx);
   closeUser(ctx);
   ctx.toolCallBlocks.clear();
-  setLoader(ctx, steerHint(ctx));
+  setLoaderPhase(ctx, "thinking…");
   try {
     const result = (await ctx.client.prompt(
       ctx.sessionId,
@@ -350,24 +356,3 @@ export async function submitSteer(ctx: ChatContext, text: string, expectedRunId:
   }
 }
 
-// ─── Loader hint ─────────────────────────────────────────────────────────────
-
-function steerHint(ctx: ChatContext): string {
-  if (!ctx.steeringEnabled) return "thinking…";
-  if (!ctx.steerSupported) return "thinking… · Esc — cancel";
-  return "thinking… · Enter — add to this turn · Esc — cancel";
-}
-
-// ─── Loader ──────────────────────────────────────────────────────────────────
-
-export function setLoader(ctx: ChatContext, message: string | null): void {
-  if (message === null) {
-    ctx.loader.stop();
-    ctx.loader.setText("");
-    ctx.tui.requestRender();
-    return;
-  }
-  ctx.loader.setMessage(message);
-  ctx.loader.start();
-  ctx.tui.requestRender();
-}

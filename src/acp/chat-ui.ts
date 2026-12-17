@@ -30,7 +30,8 @@ import { closeThought, closeToolBlocks, renderHeader, renderStatus } from "./cha
 import { showConfigMenu, showModelMenu } from "./chat-config";
 import { currentTimeouts, timeoutWarnings } from "./timeout-state";
 import { planIdleAction } from "./timeouts";
-import { abandonPendingSteers, promptInEditor, setLoader } from "./chat-io";
+import { abandonPendingSteers, promptInEditor } from "./chat-io";
+import { setLoader, setLoaderCancelling } from "./loader";
 import { cancelAllPermissions } from "./chat-handlers";
 import type { ChatContext } from "./chat-context";
 
@@ -68,7 +69,7 @@ export function setupUi(ctx: ChatContext): void {
   // request renders: its ticks only advance the frame text and the next real
   // update paints it. With a viewport of our own the animation is harmless.
   const inertUi = { requestRender: () => {} } as unknown as TUI;
-  const loader = new Loader(ctx.altScreen ? tui : inertUi, (s) => pc.cyan(s), (s) => pc.dim(s), "thinking…");
+  const loader = new Loader(ctx.altScreen ? tui : inertUi, (s) => pc.cyan(s), (s) => pc.dim(s), "");
   // The constructor starts the animation; keep it idle until a turn runs.
   loader.stop();
   loader.setText("");
@@ -208,7 +209,7 @@ export function attachInputListener(ctx: ChatContext): void {
         ));
       }
       ctx.client.cancel(ctx.sessionId);
-      setLoader(ctx, "cancelling…");
+      setLoaderCancelling(ctx);
       return { consume: true };
     }
     if (ctrlC) {
@@ -300,7 +301,7 @@ export function startIdleWatchdog(ctx: ChatContext): void {
     if (decision.kind === "wait" || !ctx.sessionId) return;
     ctx.cancelRequested = true;
     ctx.transcript.addChild(new Text(pc.yellow(`⚠ ${decision.reason}`), 1, 0));
-    setLoader(ctx, "cancelling…");
+    setLoaderCancelling(ctx);
     ctx.client.cancel(ctx.sessionId);
     ctx.tui.requestRender();
   }, WATCHDOG_TICK_MS);

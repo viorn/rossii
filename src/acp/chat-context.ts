@@ -7,7 +7,7 @@
 
 import pc from "picocolors";
 
-import { env, formatCharCount } from "../utils";
+import { env, formatCharCount, formatDuration } from "../utils";
 
 import type {
   GooseExtension,
@@ -22,6 +22,7 @@ import type { ThoughtBlock } from "./thought";
 import type { ToolCallBlock } from "./tool-call-block";
 import type { ToolsGroup } from "./tools-group";
 import type { WorkingGroup } from "./working-group";
+import type { UserMessage } from "./user-message";
 import { parseBlockMode, type BlockMode } from "./block-mode";
 import type { GooseCommand } from "./slash-commands";
 import { buildTimeouts } from "./timeout-state";
@@ -192,10 +193,15 @@ export function formatCost(cost: any): string {
 /**
  * Header of a streaming answer. The character count mirrors the thought bar
  * (`💭 Thought · N chars`), so both live blocks report their size the same way —
- * and both bars are unstyled, so neither outshines the other.
+ * and both bars are unstyled, so neither outshines the other (the `💭`/`💬`
+ * emoji pair carries the colour and the "thinking → speaking" reading). The optional
+ * duration is how long the answer has been coming since the prompt was sent
+ * (recomputed per chunk, so it ends up as the full generation time; absent on
+ * replayed history, where no timing exists).
  */
-export function answerLabel(chars: number): string {
-  return `❮ Answer · ${formatCharCount(chars)} chars`;
+export function answerLabel(chars: number, elapsedMs?: number | null): string {
+  const elapsed = formatDuration(elapsedMs);
+  return `💬 Answer · ${formatCharCount(chars)} chars${elapsed ? ` · ${elapsed}` : ""}`;
 }
 
 // ─── ChatContext ─────────────────────────────────────────────────────────────
@@ -207,6 +213,8 @@ export interface ChatContext {
   agentDead: boolean;
   setupFailed: boolean;
   cancelRequested: boolean;
+  /** Phase shown by the turn spinner (`thinking…`, `answering…`, …); "" when idle. */
+  loaderPhase: string;
 
   // ── Session ──
   sessionId: string | null;
@@ -238,9 +246,15 @@ export interface ChatContext {
    * never reaches the transcript (see `hasVisibleAnswerText` in chat-stream.ts).
    */
   pendingAnswer: string;
-  /** Label of the block being streamed (`❮ Answer · N chars`), null when idle. */
+  /** Label of the block being streamed (`💬 Answer · N chars`), null when idle. */
   answerLabelLine: Text | null;
   answerChars: number;
+  /** When the prompt of this turn was sent; the answer's elapsed time is
+   *  measured from here (`null` on replayed history). */
+  answerWaitStartedAt: number | null;
+  /** Time from the prompt send to the latest chunk of the current answer,
+   *  recomputed on every chunk while it streams (`null` on replayed history). */
+  answerElapsedMs: number | null;
   /**
    * When the first output chunk of the current burst arrived (ms). A burst is
    * a run of `agent_message_chunk` / `agent_thought_chunk` without a tool call
@@ -266,7 +280,7 @@ export interface ChatContext {
    * without one (see ./turn-separator.ts).
    */
   turnsStarted: number;
-  userLine: Text | null;
+  userLine: UserMessage | null;
   userBuffer: string;
   userMessageId: string | null;
   toolCallBlocks: Map<string, ToolCallBlock>;
@@ -384,6 +398,7 @@ export function createChatContext(opts: AcpChatOptions): ChatContext {
     agentDead: false,
     setupFailed: false,
     cancelRequested: false,
+    loaderPhase: "",
 
     // Session
     sessionId: null,
@@ -412,6 +427,8 @@ export function createChatContext(opts: AcpChatOptions): ChatContext {
     pendingAnswer: "",
     answerLabelLine: null,
     answerChars: 0,
+    answerWaitStartedAt: null,
+    answerElapsedMs: null,
     streamStartedAt: null,
     streamChars: 0,
     tokensPerSec: null,

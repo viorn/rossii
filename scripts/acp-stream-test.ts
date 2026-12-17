@@ -4,7 +4,7 @@
  *
  * The bug this pins: goose sends whitespace-only `agent_message_chunk`s (a
  * plain "\n\n") between a tool call and the text that follows it. Each chunk
- * used to open an `❮ Answer · 0 chars` block, so the transcript filled with
+ * used to open an `💬 Answer · 0 chars` block, so the transcript filled with
  * empty answers. The block is now created only on the first *visible* chunk;
  * a message that never produces one stays hidden.
  *

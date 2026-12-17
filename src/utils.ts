@@ -78,13 +78,33 @@ const CHAR_COUNT_THRESHOLD = 1000;
  * Compact character count: `1234` → `"1.2k"`.
  *
  * Shared by the streaming blocks that show their size live — the thought bar
- * (`💭 Thought · N chars`) and the answer label (`❮ Answer · N chars`) — so both
+ * (`💭 Thought · N chars`) and the answer label (`💬 Answer · N chars`) — so both
  * counters read the same way.
  */
 export function formatCharCount(chars: number): string {
   if (chars < CHAR_COUNT_THRESHOLD) return chars.toString();
   const thousands = chars / CHAR_COUNT_THRESHOLD;
   return thousands < 10 ? `${thousands.toFixed(1)}k` : `${Math.round(thousands)}k`;
+}
+
+/**
+ * Compact duration for chat labels: `350ms`, `2.3s`, `12s`, `1m 05s`, `1h 02m`.
+ *
+ * Used by the answer label (`💬 Answer · N chars · 2.3s`) for the time elapsed
+ * since the prompt was sent. A missing/invalid duration returns `""` so callers
+ * can concatenate it unconditionally.
+ */
+export function formatDuration(ms: number | null | undefined): string {
+  if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return "";
+  if (ms < 1000) return `${Math.round(ms)}ms`;
+  const seconds = ms / 1000;
+  if (seconds < 10) return `${seconds.toFixed(1)}s`;
+  if (seconds < 60) return `${Math.round(seconds)}s`;
+  const totalSeconds = Math.round(seconds);
+  const minutes = Math.floor(totalSeconds / 60);
+  if (minutes < 60) return `${minutes}m ${String(totalSeconds % 60).padStart(2, "0")}s`;
+  const hours = Math.floor(minutes / 60);
+  return `${hours}h ${String(minutes % 60).padStart(2, "0")}m`;
 }
 
 export function generateSessionName(prefix: string): string {

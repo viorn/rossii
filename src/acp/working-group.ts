@@ -5,7 +5,7 @@
  * A turn's working part used to be a stack of top-level bars. It is now one
  * tree node:
  *
- *   ❯ do something
+ *   ▌ do something
  *   ▾ Working · Thoughts: 34 chars · Tools: ✅ 2 · ❌ 1 · click to collapse
  *     ├─ ▾ 💭 Thought · 21 chars · click to collapse
  *     │    reasoning text…
@@ -14,7 +14,7 @@
  *     │   └─ ❌ shell · 7 chars · click to expand
  *     └─ ▾ 💭 Thought · 13 chars · click to collapse
  *          more reasoning
- *   ❮ Answer · 7 chars
+ *   💬 Answer · 7 chars
  *
  * Collapsing `Working` hides the whole working part of the segment; the bar
  * keeps the total thought size and the aggregated tool statuses, so a
