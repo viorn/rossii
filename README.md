@@ -130,7 +130,10 @@ set/provider/model from the project's history, and keeps everything changeable f
   label that counts the characters received so far. Thinking and tool calls fold into one-line
   bars (`💭 Thought · N chars`, `✅ shell · 1.2k chars`) instead of expanding mid-turn, so a long
   turn keeps the answer in view; a left click (or `/think` / `/tool`) opens a block, and the
-  command of a tool call sits under its bar. `ROSSII_ACP_BLOCKS` picks another behaviour —
+  command of a tool call sits under its bar. Consecutive tool calls are grouped into one
+  `Tools · N` node, and the whole working part of a segment sits under one `Working` node that
+  sums the thought characters and aggregates the tool statuses (see
+  [Working tree](#working-tree)). `ROSSII_ACP_BLOCKS` picks another behaviour —
   `live`, `open`, `done` (see [Thinking and tool blocks](#thinking-and-tool-blocks)). A
   whitespace-only chunk (goose sends a bare `\n\n` between a tool call and the next text) never
   opens an answer, so no empty `❮ Answer · 0 chars` bars appear. The status bar tracks the current
@@ -186,6 +189,33 @@ The mode only sets the *automatic* state — a click, `/think expand|collapse` a
 `/tool expand|collapse` still win, and the choice sticks for that block. An unusable value warns in
 the chat and keeps `closed`.
 
+### Working tree
+
+The working part of a turn segment is a small tree, so a long turn collapses to a single line:
+
+```
+ ▾ Working · Thoughts: 34 chars · Tools: ✅ 2 · ❌ 1 · click to collapse
+  ├─ 💭 Thought · 21 chars · click to expand
+  ├─ ▾ Tools · 3 · ✅ 2 · ❌ 1 · click to collapse
+  │    ├─ ✅ · shell · click to expand
+  │    ├─ ✅ · shell · click to expand
+  │    └─ ❌ · shell · click to expand
+  └─ 💭 Thought · 13 chars · click to expand
+ ❮ Answer · 7 chars
+```
+
+- `Working` wraps every thought burst and every `Tools · N` group of the segment in arrival
+  order; its bar shows the summed thought size and the aggregated tool statuses (each part only
+  when such a child exists). A visible answer, a user message or the turn end closes the segment,
+  so a tool call after an answer opens a fresh `Working` node. The answer itself is never
+  foldable.
+- `Tools · N` groups runs of consecutive tool calls; a new thought burst starts a new group but
+  stays in the same `Working` node.
+- `ROSSII_ACP_BLOCKS` drives every level, and a manual toggle wins: a left click on a bar,
+  `/work` for the `Working` nodes, `/tool group` for the `Tools · N` nodes, `/think` / `/tool` for
+  the leaves. `/think` and `/tool` on a hidden target open the collapsed ancestors first, so a
+  command never toggles something invisibly.
+
 ### Slash commands
 
 Type `/` on the first line of the composer and the list opens by itself — the chat's commands first,
@@ -211,6 +241,8 @@ The menu is a shortcut for typing, not a filter: type the commands out in full a
 | `/fetch` | Fetch the model list from the provider's own API (same as `/model fetch`) |
 | `/think [expand\|collapse] [all]` | Expand/collapse thinking blocks (bare `/think` toggles the last one) |
 | `/tool [toggle\|expand\|collapse] [all]` | Expand/collapse tool call blocks (bare `/tool` toggles the last one, `all` covers the conversation) |
+| `/tool group [toggle\|expand\|collapse] [all]` | Expand/collapse the `Tools · N` group nodes (reveals a collapsed `Working` ancestor) |
+| `/work [toggle\|expand\|collapse] [all]` | Expand/collapse the `Working` segment nodes (bare `/work` toggles the last one) |
 | `/timeout [30m\|reset]` · `/timeout tool 1h` | Watchdog values: idle (default target) or the tool guard; saved for this directory |
 | `/settings` (alias of `/config`) | Same menu as `/config` |
 | `/help` | List the commands — the chat's and goose's |
@@ -509,6 +541,8 @@ rossii (Bun + pi-tui) ── stdio JSON-RPC 2.0 ──> goose acp
 | `src/acp/thought.ts` | the collapsible thinking block (`/think`) |
 | `src/acp/tool-call-block.ts` | the collapsible tool call block (`/tool`) |
 | `src/acp/tool-call-content.ts` | the wire shapes behind a tool block (content, diffs, live output) |
+| `src/acp/tools-group.ts` | the foldable `Tools · N` node grouping consecutive tool calls (`/tool group`) |
+| `src/acp/working-group.ts` | the per-segment `Working` node wrapping thoughts and `Tools · N` groups (`/work`) |
 | `src/acp/timeouts.ts` | turn watchdogs: parsing, precedence, the guard decision (pure) |
 | `src/acp/timeout-state.ts` | which layer a watchdog value came from (env, project, set) |
 | `src/launcher.ts` | shared launch preparation (worktree, env, secrets) and the classic mode |
