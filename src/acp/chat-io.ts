@@ -254,6 +254,9 @@ export async function submitPrompt(ctx: ChatContext, text: string, attempt = 0):
   ctx.activeRunId = null;
   ctx.lastAgentActivity = Date.now();
   if (attempt === 0) {
+    // The wait for the first answer chunk is measured from the prompt send.
+    ctx.answerWaitStartedAt = Date.now();
+    ctx.answerElapsedMs = null;
     // The dashed rule that closes the previous exchange, then this question.
     beginTurn(ctx);
     ctx.transcript.addChild(new UserMessage(text));
@@ -263,6 +266,7 @@ export async function submitPrompt(ctx: ChatContext, text: string, attempt = 0):
   ctx.streamBuffer = "";
   ctx.answerLabelLine = null;
   ctx.answerChars = 0;
+  ctx.answerElapsedMs = null;
   ctx.streamStartedAt = null;
   ctx.streamChars = 0;
   ctx.currentThought = null;

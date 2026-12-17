@@ -7,7 +7,7 @@
 
 import pc from "picocolors";
 
-import { env, formatCharCount } from "../utils";
+import { env, formatCharCount, formatDuration } from "../utils";
 
 import type {
   GooseExtension,
@@ -193,10 +193,13 @@ export function formatCost(cost: any): string {
 /**
  * Header of a streaming answer. The character count mirrors the thought bar
  * (`💭 Thought · N chars`), so both live blocks report their size the same way —
- * and both bars are unstyled, so neither outshines the other.
+ * and both bars are unstyled, so neither outshines the other. The optional
+ * duration is how long the turn waited until this answer's first chunk arrived
+ * (absent on replayed history, where no timing exists).
  */
-export function answerLabel(chars: number): string {
-  return `❮ Answer · ${formatCharCount(chars)} chars`;
+export function answerLabel(chars: number, elapsedMs?: number | null): string {
+  const elapsed = formatDuration(elapsedMs);
+  return `❮ Answer · ${formatCharCount(chars)} chars${elapsed ? ` · ${elapsed}` : ""}`;
 }
 
 // ─── ChatContext ─────────────────────────────────────────────────────────────
@@ -242,6 +245,11 @@ export interface ChatContext {
   /** Label of the block being streamed (`❮ Answer · N chars`), null when idle. */
   answerLabelLine: Text | null;
   answerChars: number;
+  /** When the prompt of this turn was sent; the wait until the first answer
+   *  chunk is measured from here (`null` on replayed history). */
+  answerWaitStartedAt: number | null;
+  /** The measured wait for the current answer block, kept while it streams. */
+  answerElapsedMs: number | null;
   /**
    * When the first output chunk of the current burst arrived (ms). A burst is
    * a run of `agent_message_chunk` / `agent_thought_chunk` without a tool call
@@ -413,6 +421,8 @@ export function createChatContext(opts: AcpChatOptions): ChatContext {
     pendingAnswer: "",
     answerLabelLine: null,
     answerChars: 0,
+    answerWaitStartedAt: null,
+    answerElapsedMs: null,
     streamStartedAt: null,
     streamChars: 0,
     tokensPerSec: null,

@@ -213,7 +213,12 @@ warns in the TUI and keeps the ACP default.
   stream's 50 ms window (`flushThought`) instead of one frame per chunk.
 - Answers: an assistant message is one `Container` — an `❮ Answer · N chars` label followed
   by the streaming markdown — so the block reports its size live like the thought bar
-  (`formatCharCount` in `src/utils.ts` is shared by both). The count accumulates per chunk
+  (`formatCharCount` in `src/utils.ts` is shared by both). The label also carries the wait until
+  this answer's first chunk (`❮ Answer · 769 chars · 2.3s`): `answerWaitStartedAt` is set when
+  the prompt is sent (`submitPrompt` in `chat-io.ts`), and the first visible chunk freezes the
+  elapsed figure into `ctx.answerElapsedMs` (`formatDuration` in `src/utils.ts`); replayed history
+  has no turn clock, so it shows no duration. A tool call splits the answer, and the next half
+  measures from the same turn start. The count accumulates per chunk
   (`[...chunk].length`, code points) instead of re-measuring the buffer, which would make a long
   answer quadratic. A tool call splits the answer (`closeMessage`), and each half then carries
   its own label and count. A message whose chunks are only whitespace/zero-width (`hasVisibleAnswerText`

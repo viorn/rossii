@@ -123,6 +123,7 @@ export function closeMessage(ctx: ChatContext): void {
   }
   ctx.answerLabelLine = null;
   ctx.answerChars = 0;
+  ctx.answerElapsedMs = null;
   ctx.pendingAnswer = "";
   ctx.currentMessageId = null;
 }
@@ -149,6 +150,8 @@ export function resetTranscript(ctx: ChatContext): void {
   ctx.streamBuffer = "";
   ctx.answerLabelLine = null;
   ctx.answerChars = 0;
+  ctx.answerElapsedMs = null;
+  ctx.answerWaitStartedAt = null;
   ctx.pendingAnswer = "";
   ctx.currentMessageId = null;
   ctx.userLine = null;
@@ -357,7 +360,12 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
           // streaming block reports its size live (`❮ Answer · N chars`),
           // exactly like the thought bar.
           const container = new Container();
-          ctx.answerLabelLine = new Text(answerLabel(0), 1, 0);
+          // How long the turn took to produce the first chunk of this answer
+          // (absent when replaying history, where there is no turn clock).
+          ctx.answerElapsedMs = ctx.answerWaitStartedAt != null
+            ? Math.max(0, Date.now() - ctx.answerWaitStartedAt)
+            : null;
+          ctx.answerLabelLine = new Text(answerLabel(0, ctx.answerElapsedMs), 1, 0);
           container.addChild(ctx.answerLabelLine);
           ctx.currentMd = new Markdown("", 1, 0, markdownTheme);
           container.addChild(ctx.currentMd);
@@ -370,7 +378,7 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
         const chunkChars = [...text].length;
         ctx.answerChars += chunkChars;
         noteStreamedOutput(ctx, chunkChars);
-        ctx.answerLabelLine?.setText(answerLabel(ctx.answerChars));
+        ctx.answerLabelLine?.setText(answerLabel(ctx.answerChars, ctx.answerElapsedMs));
         flushStream(ctx);
       }
       break;

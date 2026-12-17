@@ -127,7 +127,8 @@ rossii spawns `goose acp` and drives it as an ACP client. One command resumes a 
 set/provider/model from the project's history, and keeps everything changeable from inside the chat.
 
 - **Streaming** — assistant text is rendered as it arrives under an `❮ Answer · N chars`
-  label that counts the characters received so far. Thinking and tool calls fold into one-line
+  label that counts the characters received so far and shows how long the turn waited until the
+  first chunk (`❮ Answer · 769 chars · 2.3s`; replayed history has no timing). Thinking and tool calls fold into one-line
   bars (`💭 Thought · N chars`, `✅ shell · 1.2k chars`) instead of expanding mid-turn, so a long
   turn keeps the answer in view; a left click (or `/think` / `/tool`) opens a block, and the
   command of a tool call sits under its bar. Consecutive tool calls are grouped into one
