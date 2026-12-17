@@ -1,7 +1,7 @@
 #!/usr/bin/env bun
 /**
- * Unit tests for the wait-until-first-answer-chunk figure shown in the answer
- * label (`❮ Answer · N chars · 2.3s`): `formatDuration` in src/utils.ts and the
+ * Unit tests for the elapsed-time figure shown in the answer label
+ * (`💬 Answer · N chars · 2.3s`): `formatDuration` in src/utils.ts and the
  * measurement in src/acp/chat-stream.ts / chat-io.ts.
  *
  * Usage: bun scripts/acp-answer-time-test.ts   (or `bun run test`)
@@ -38,9 +38,9 @@ ok("formatDuration renders sub-second, seconds, minutes and hours", () => {
 });
 
 ok("answerLabel adds the duration only when it exists", () => {
-  assert.equal(answerLabel(769), "❮ Answer · 769 chars");
-  assert.equal(answerLabel(769, 2300), "❮ Answer · 769 chars · 2.3s");
-  assert.equal(answerLabel(769, null), "❮ Answer · 769 chars");
+  assert.equal(answerLabel(769), "💬 Answer · 769 chars");
+  assert.equal(answerLabel(769, 2300), "💬 Answer · 769 chars · 2.3s");
+  assert.equal(answerLabel(769, null), "💬 Answer · 769 chars");
 });
 
 // ─── Stream measurement ─────────────────────────────────────────────────────
@@ -96,24 +96,38 @@ function answerChunk(ctx: ChatContext, text: string): void {
   } as unknown as SessionNotification);
 }
 
-ok("the label shows the wait from the prompt to the first answer chunk", () => {
-  const { ctx } = makeContext();
-  ctx.answerWaitStartedAt = Date.now() - 2300;
-  answerChunk(ctx, "Hello");
-  const label = plain((ctx.answerLabelLine as unknown as { text: string }).text);
-  assert.match(label, /^❮ Answer · 5 chars · 2\.[234]s$/, label);
+ok("the label shows the elapsed time and keeps ticking while the answer streams", () => {
+  const realNow = Date.now;
+  let now = 1_000_000;
+  Date.now = () => now;
+  try {
+    const { ctx } = makeContext();
+    ctx.answerWaitStartedAt = now - 5000; // 5.0s before the first chunk
+    answerChunk(ctx, "Hello");
+    const label = plain((ctx.answerLabelLine as unknown as { text: string }).text);
+    assert.match(label, /^💬 Answer · 5 chars · 5\.0s$/, label);
 
-  // Later chunks keep the original wait (it is time-to-first-chunk, not duration).
-  answerChunk(ctx, " world");
-  const updated = plain((ctx.answerLabelLine as unknown as { text: string }).text);
-  assert.match(updated, /^❮ Answer · 11 chars · 2\.[234]s$/, updated);
+    // The next chunk 1.5s later recomputes the duration: it covers the wait
+    // plus the generation, not only the time to the first chunk.
+    now += 1500;
+    answerChunk(ctx, " world");
+    const updated = plain((ctx.answerLabelLine as unknown as { text: string }).text);
+    assert.match(updated, /^💬 Answer · 11 chars · 6\.5s$/, updated);
+
+    // The last chunk's figure stays frozen on the label when streaming ends.
+    now += 5000;
+    const beforeClose = plain((ctx.answerLabelLine as unknown as { text: string }).text);
+    assert.match(beforeClose, /^💬 Answer · 11 chars · 6\.5s$/, beforeClose);
+  } finally {
+    Date.now = realNow;
+  }
 });
 
 ok("replayed history (no turn clock) shows no duration", () => {
   const { ctx } = makeContext();
   answerChunk(ctx, "Hello");
   const label = plain((ctx.answerLabelLine as unknown as { text: string }).text);
-  assert.equal(label, "❮ Answer · 5 chars");
+  assert.equal(label, "💬 Answer · 5 chars");
 });
 
 // ─── Runner ─────────────────────────────────────────────────────────────────

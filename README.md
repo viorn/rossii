@@ -126,9 +126,10 @@ the rest.
 rossii spawns `goose acp` and drives it as an ACP client. One command resumes a session, picks the
 set/provider/model from the project's history, and keeps everything changeable from inside the chat.
 
-- **Streaming** — assistant text is rendered as it arrives under an `❮ Answer · N chars`
-  label that counts the characters received so far and shows how long the turn waited until the
-  first chunk (`❮ Answer · 769 chars · 2.3s`; replayed history has no timing). Thinking and tool calls fold into one-line
+- **Streaming** — assistant text is rendered as it arrives under an `💬 Answer · N chars`
+  label that counts the characters received so far and shows the elapsed time since the
+  prompt was sent, updated with every chunk (`💬 Answer · 769 chars · 2.3s`; replayed history
+  has no timing). Thinking and tool calls fold into one-line
   bars (`💭 Thought · N chars`, `✅ shell · 1.2k chars`) instead of expanding mid-turn, so a long
   turn keeps the answer in view; a left click (or `/think` / `/tool`) opens a block, and the
   command of a tool call sits under its bar. Consecutive tool calls are grouped into one
@@ -137,7 +138,7 @@ set/provider/model from the project's history, and keeps everything changeable f
   [Working tree](#working-tree)). `ROSSII_ACP_BLOCKS` picks another behaviour —
   `live`, `open`, `done` (see [Thinking and tool blocks](#thinking-and-tool-blocks)). A
   whitespace-only chunk (goose sends a bare `\n\n` between a tool call and the next text) never
-  opens an answer, so no empty `❮ Answer · 0 chars` bars appear. The status bar tracks the current
+  opens an answer, so no empty `💬 Answer · 0 chars` bars appear. The status bar tracks the current
   set, context usage, tokens and cost.
 - **Turns** — a new question opens with a dim dashed rule carrying the date and time
   (`┈┈ 2026-12-18 00:43 ┈┈`), so a long session reads as separate exchanges instead of one wall
@@ -204,7 +205,7 @@ The working part of a turn segment is a small tree, so a long turn collapses to 
   │    ├─ ✅ · shell · click to expand
   │    └─ ❌ · shell · click to expand
   └─ 💭 Thought · 13 chars · click to expand
- ❮ Answer · 7 chars
+ 💬 Answer · 7 chars
 ```
 
 - `Working` wraps every thought burst and every `Tools · N` group of the segment in arrival

@@ -193,13 +193,15 @@ export function formatCost(cost: any): string {
 /**
  * Header of a streaming answer. The character count mirrors the thought bar
  * (`💭 Thought · N chars`), so both live blocks report their size the same way —
- * and both bars are unstyled, so neither outshines the other. The optional
- * duration is how long the turn waited until this answer's first chunk arrived
- * (absent on replayed history, where no timing exists).
+ * and both bars are unstyled, so neither outshines the other (the `💭`/`💬`
+ * emoji pair carries the colour and the "thinking → speaking" reading). The optional
+ * duration is how long the answer has been coming since the prompt was sent
+ * (recomputed per chunk, so it ends up as the full generation time; absent on
+ * replayed history, where no timing exists).
  */
 export function answerLabel(chars: number, elapsedMs?: number | null): string {
   const elapsed = formatDuration(elapsedMs);
-  return `❮ Answer · ${formatCharCount(chars)} chars${elapsed ? ` · ${elapsed}` : ""}`;
+  return `💬 Answer · ${formatCharCount(chars)} chars${elapsed ? ` · ${elapsed}` : ""}`;
 }
 
 // ─── ChatContext ─────────────────────────────────────────────────────────────
@@ -242,13 +244,14 @@ export interface ChatContext {
    * never reaches the transcript (see `hasVisibleAnswerText` in chat-stream.ts).
    */
   pendingAnswer: string;
-  /** Label of the block being streamed (`❮ Answer · N chars`), null when idle. */
+  /** Label of the block being streamed (`💬 Answer · N chars`), null when idle. */
   answerLabelLine: Text | null;
   answerChars: number;
-  /** When the prompt of this turn was sent; the wait until the first answer
-   *  chunk is measured from here (`null` on replayed history). */
+  /** When the prompt of this turn was sent; the answer's elapsed time is
+   *  measured from here (`null` on replayed history). */
   answerWaitStartedAt: number | null;
-  /** The measured wait for the current answer block, kept while it streams. */
+  /** Time from the prompt send to the latest chunk of the current answer,
+   *  recomputed on every chunk while it streams (`null` on replayed history). */
   answerElapsedMs: number | null;
   /**
    * When the first output chunk of the current burst arrived (ms). A burst is

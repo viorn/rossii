@@ -78,7 +78,7 @@ const CHAR_COUNT_THRESHOLD = 1000;
  * Compact character count: `1234` → `"1.2k"`.
  *
  * Shared by the streaming blocks that show their size live — the thought bar
- * (`💭 Thought · N chars`) and the answer label (`❮ Answer · N chars`) — so both
+ * (`💭 Thought · N chars`) and the answer label (`💬 Answer · N chars`) — so both
  * counters read the same way.
  */
 export function formatCharCount(chars: number): string {
@@ -90,9 +90,9 @@ export function formatCharCount(chars: number): string {
 /**
  * Compact duration for chat labels: `350ms`, `2.3s`, `12s`, `1m 05s`, `1h 02m`.
  *
- * Used by the answer label (`❮ Answer · N chars · 2.3s`) for the wait until the
- * first answer chunk. A missing/invalid duration returns `""` so callers can
- * concatenate it unconditionally.
+ * Used by the answer label (`💬 Answer · N chars · 2.3s`) for the time elapsed
+ * since the prompt was sent. A missing/invalid duration returns `""` so callers
+ * can concatenate it unconditionally.
  */
 export function formatDuration(ms: number | null | undefined): string {
   if (ms === null || ms === undefined || !Number.isFinite(ms) || ms < 0) return "";

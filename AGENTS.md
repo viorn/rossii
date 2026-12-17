@@ -211,19 +211,21 @@ warns in the TUI and keeps the ACP default.
   record the child geometry `Container.handleMouse` hit-tests with, so a `VStack` there
   re-rendered the whole transcript on every mouse event. Thought repaints share the text
   stream's 50 ms window (`flushThought`) instead of one frame per chunk.
-- Answers: an assistant message is one `Container` — an `❮ Answer · N chars` label followed
+- Answers: an assistant message is one `Container` — an `💬 Answer · N chars` label followed
   by the streaming markdown — so the block reports its size live like the thought bar
-  (`formatCharCount` in `src/utils.ts` is shared by both). The label also carries the wait until
-  this answer's first chunk (`❮ Answer · 769 chars · 2.3s`): `answerWaitStartedAt` is set when
-  the prompt is sent (`submitPrompt` in `chat-io.ts`), and the first visible chunk freezes the
-  elapsed figure into `ctx.answerElapsedMs` (`formatDuration` in `src/utils.ts`); replayed history
-  has no turn clock, so it shows no duration. A tool call splits the answer, and the next half
+  (`formatCharCount` in `src/utils.ts` is shared by both). The label also carries the elapsed
+  time since the prompt was sent (`💬 Answer · 769 chars · 2.3s`): `answerWaitStartedAt` is set
+  when the prompt is sent (`submitPrompt` in `chat-io.ts`), and every chunk recomputes the
+  figure into `ctx.answerElapsedMs` (`formatDuration` in `src/utils.ts`) — the label line is
+  rewritten anyway, so the duration ticks while the answer streams and ends up covering the
+  whole generation (wait for the first chunk + streaming). Replayed history has no turn clock,
+  so it shows no duration. A tool call splits the answer, and the next half
   measures from the same turn start. The count accumulates per chunk
   (`[...chunk].length`, code points) instead of re-measuring the buffer, which would make a long
   answer quadratic. A tool call splits the answer (`closeMessage`), and each half then carries
   its own label and count. A message whose chunks are only whitespace/zero-width (`hasVisibleAnswerText`
   in `chat-stream.ts`) never opens a block: goose sends a bare `"\n\n"` between a tool call and
-  the next text, and those used to leave empty `❮ Answer · 0 chars` bars. The whitespace is buffered
+  the next text, and those used to leave empty `💬 Answer · 0 chars` bars. The whitespace is buffered
   in `ctx.pendingAnswer` and prefixes the first visible chunk; a message that never produces one
   stays hidden.
 - Generation speed in the status bar (`src/acp/token-speed.ts`, pure + unit-tested): `usage_update`
@@ -276,12 +278,12 @@ warns in the TUI and keeps the ACP default.
   before the answer into a single root-level node:
 
   ```
-  ❯ do something
+  ▌ do something
   ▾ Working · Thoughts: 34 chars · Tools: ✅ 2 · ❌ 1 · click to collapse
     ├─ ▾ 💭 Thought · 21 chars · click to collapse
     ├─ ▾ Tools · 3 · ✅ 2 · ❌ 1 · click to collapse
     └─ ▾ 💭 Thought · 13 chars · click to collapse
-  ❮ Answer · 7 chars
+  💬 Answer · 7 chars
   ```
 
   The bar sums the thought chars and aggregates the tool statuses (each part shows only

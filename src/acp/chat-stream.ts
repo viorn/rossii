@@ -32,7 +32,7 @@ import type { SessionNotification } from "./types";
  *
  * goose ends many turns with a whitespace chunk (`"\n\n"`), and every tool
  * call closes the answer that preceded it — creating a block for those chunks
- * left `❮ Answer · 0 chars` bars in the transcript.
+ * left `💬 Answer · 0 chars` bars in the transcript.
  */
 const INVISIBLE_TEXT = /[\s\u200b\u200c\u200d\u2060\ufeff]/g;
 
@@ -357,14 +357,13 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
           // any) opens a fresh `Working` node after the answer.
           closeWorkingSegment(ctx);
           // The label rides above the markdown in the same container, so the
-          // streaming block reports its size live (`❮ Answer · N chars`),
+          // streaming block reports its size live (`💬 Answer · N chars`),
           // exactly like the thought bar.
           const container = new Container();
-          // How long the turn took to produce the first chunk of this answer
-          // (absent when replaying history, where there is no turn clock).
-          ctx.answerElapsedMs = ctx.answerWaitStartedAt != null
-            ? Math.max(0, Date.now() - ctx.answerWaitStartedAt)
-            : null;
+          // The elapsed figure ticks with every chunk (from the prompt send to
+          // the latest chunk, so it ends up as the full generation time); it is
+          // absent when replaying history, where there is no turn clock.
+          ctx.answerElapsedMs = null;
           ctx.answerLabelLine = new Text(answerLabel(0, ctx.answerElapsedMs), 1, 0);
           container.addChild(ctx.answerLabelLine);
           ctx.currentMd = new Markdown("", 1, 0, markdownTheme);
@@ -378,6 +377,12 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
         const chunkChars = [...text].length;
         ctx.answerChars += chunkChars;
         noteStreamedOutput(ctx, chunkChars);
+        // The duration is recomputed on every chunk: the label line is being
+        // rewritten anyway, and the figure then covers the whole generation
+        // (wait for the first chunk + streaming), not just the wait.
+        ctx.answerElapsedMs = ctx.answerWaitStartedAt != null
+          ? Math.max(0, Date.now() - ctx.answerWaitStartedAt)
+          : null;
         ctx.answerLabelLine?.setText(answerLabel(ctx.answerChars, ctx.answerElapsedMs));
         flushStream(ctx);
       }

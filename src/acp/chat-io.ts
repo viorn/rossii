@@ -254,7 +254,7 @@ export async function submitPrompt(ctx: ChatContext, text: string, attempt = 0):
   ctx.activeRunId = null;
   ctx.lastAgentActivity = Date.now();
   if (attempt === 0) {
-    // The wait for the first answer chunk is measured from the prompt send.
+    // The answer's elapsed time is measured from the prompt send.
     ctx.answerWaitStartedAt = Date.now();
     ctx.answerElapsedMs = null;
     // The dashed rule that closes the previous exchange, then this question.
