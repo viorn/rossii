@@ -1,7 +1,7 @@
 {
   "name": "rossii",
   "version": "3.8.0",
-  "description": "An ACP terminal UI for Goose \u2014 chat, live configuration, session sets",
+  "description": "An ACP terminal UI for Goose — chat, live configuration, session sets",
   "type": "module",
   "repository": {
     "type": "git",
@@ -13,7 +13,7 @@
   "scripts": {
     "start": "bun run src/index.ts",
     "check": "tsc -p tsconfig.json",
-    "test": "bun scripts/acp-extensions-test.ts && bun scripts/acp-session-meta-test.ts && bun scripts/acp-system-prompt-test.ts && bun scripts/acp-session-config-test.ts && bun scripts/acp-steer-test.ts && bun scripts/acp-slash-commands-test.ts && bun scripts/acp-command-complete-test.ts && bun scripts/acp-model-options-test.ts && bun scripts/models-fetch-test.ts && bun scripts/sessions-list-test.ts && bun scripts/acp-client-offline-test.ts && bun scripts/acp-overlay-test.ts && bun scripts/acp-block-mode-test.ts && bun scripts/acp-timeouts-test.ts && bun scripts/acp-thought-test.ts && bun scripts/acp-tool-call-block-test.ts && bun scripts/worktree-test.ts && bun scripts/update-test.ts && bun scripts/acp-stream-test.ts && bun scripts/acp-token-speed-test.ts && bun scripts/acp-turn-separator-test.ts && bun scripts/acp-tools-group-test.ts && bun scripts/acp-working-group-test.ts && bun scripts/acp-user-message-test.ts && bun scripts/acp-answer-time-test.ts",
+    "test": "bun scripts/acp-extensions-test.ts && bun scripts/acp-session-meta-test.ts && bun scripts/acp-system-prompt-test.ts && bun scripts/acp-session-config-test.ts && bun scripts/acp-steer-test.ts && bun scripts/acp-slash-commands-test.ts && bun scripts/acp-command-complete-test.ts && bun scripts/acp-model-options-test.ts && bun scripts/models-fetch-test.ts && bun scripts/sessions-list-test.ts && bun scripts/acp-client-offline-test.ts && bun scripts/acp-overlay-test.ts && bun scripts/acp-block-mode-test.ts && bun scripts/acp-timeouts-test.ts && bun scripts/acp-thought-test.ts && bun scripts/acp-tool-call-block-test.ts && bun scripts/worktree-test.ts && bun scripts/update-test.ts && bun scripts/acp-stream-test.ts && bun scripts/acp-token-speed-test.ts && bun scripts/acp-turn-separator-test.ts && bun scripts/acp-tools-group-test.ts && bun scripts/acp-working-group-test.ts && bun scripts/acp-user-message-test.ts && bun scripts/acp-answer-time-test.ts && bun scripts/acp-loader-phase-test.ts",
     "test:block-mode": "bun scripts/acp-block-mode-test.ts",
     "test:timeouts": "bun scripts/acp-timeouts-test.ts",
     "test:turn-separator": "bun scripts/acp-turn-separator-test.ts",
@@ -36,7 +36,8 @@
     "doctor": "bun src/index.ts doctor",
     "test:stream": "bun scripts/acp-stream-test.ts",
     "test:token-speed": "bun scripts/acp-token-speed-test.ts",
-    "test:update": "bun scripts/update-test.ts"
+    "test:update": "bun scripts/update-test.ts",
+    "test:loader": "bun scripts/acp-loader-phase-test.ts"
   },
   "dependencies": {
     "@clack/prompts": "^1.7.0",

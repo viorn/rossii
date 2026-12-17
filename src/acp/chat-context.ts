@@ -213,6 +213,8 @@ export interface ChatContext {
   agentDead: boolean;
   setupFailed: boolean;
   cancelRequested: boolean;
+  /** Phase shown by the turn spinner (`thinking…`, `answering…`, …); "" when idle. */
+  loaderPhase: string;
 
   // ── Session ──
   sessionId: string | null;
@@ -396,6 +398,7 @@ export function createChatContext(opts: AcpChatOptions): ChatContext {
     agentDead: false,
     setupFailed: false,
     cancelRequested: false,
+    loaderPhase: "",
 
     // Session
     sessionId: null,

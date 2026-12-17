@@ -13,6 +13,7 @@ import {
   type Component,
 } from "@earendil-works/pi-tui";
 import { BorderBox } from "./overlay";
+import { setLoaderPhase } from "./loader";
 import { DEFAULT_READ_LIMIT, selectListTheme } from "./chat-context";
 import type { ChatContext } from "./chat-context";
 import type { RequestPermissionResponse } from "./types";
@@ -101,6 +102,8 @@ export function setPromptHandlers(ctx: ChatContext): void {
         return;
       }
       ctx.permissionQueue.push({ params, resolve });
+      // The turn is blocked on the user, not on the model.
+      setLoaderPhase(ctx, "waiting for permission…");
       showNextPermission(ctx);
     }),
 

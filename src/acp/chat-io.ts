@@ -4,7 +4,7 @@
  *
  * Functions: attachEditorSubmit (the composer's Enter), promptInEditor,
  * externalEditorCommand, dispatchPrompt, submitPrompt, submitSteer, queuePrompt,
- * restoreDraft, abandonPendingSteers, finishTurn, setLoader, steerHint.
+ * restoreDraft, abandonPendingSteers, finishTurn (the loader lives in ./loader.ts).
  */
 
 import { spawn } from "node:child_process";
@@ -25,6 +25,7 @@ import {
   markSteerQueued,
 } from "./chat-stream";
 import { cancelAllPermissions } from "./chat-handlers";
+import { setLoader, setLoaderPhase } from "./loader";
 import { handleCommand } from "./chat-config";
 import { renameCurrentSession } from "./chat-session";
 import { beginTurn } from "./turn-separator";
@@ -273,7 +274,7 @@ export async function submitPrompt(ctx: ChatContext, text: string, attempt = 0):
   closeWorkingSegment(ctx);
   closeUser(ctx);
   ctx.toolCallBlocks.clear();
-  setLoader(ctx, steerHint(ctx));
+  setLoaderPhase(ctx, "thinking…");
   try {
     const result = (await ctx.client.prompt(
       ctx.sessionId,
@@ -355,24 +356,3 @@ export async function submitSteer(ctx: ChatContext, text: string, expectedRunId:
   }
 }
 
-// ─── Loader hint ─────────────────────────────────────────────────────────────
-
-function steerHint(ctx: ChatContext): string {
-  if (!ctx.steeringEnabled) return "thinking…";
-  if (!ctx.steerSupported) return "thinking… · Esc — cancel";
-  return "thinking… · Enter — add to this turn · Esc — cancel";
-}
-
-// ─── Loader ──────────────────────────────────────────────────────────────────
-
-export function setLoader(ctx: ChatContext, message: string | null): void {
-  if (message === null) {
-    ctx.loader.stop();
-    ctx.loader.setText("");
-    ctx.tui.requestRender();
-    return;
-  }
-  ctx.loader.setMessage(message);
-  ctx.loader.start();
-  ctx.tui.requestRender();
-}

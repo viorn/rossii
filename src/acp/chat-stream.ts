@@ -22,6 +22,7 @@ import { beginTurn } from "./turn-separator";
 import { UserMessage } from "./user-message";
 import { formatTokenSpeed, tokensPerSecond, SPEED_REFRESH_MS } from "./token-speed";
 import { answerLabel, formatCost, markdownTheme } from "./chat-context";
+import { setLoaderPhase } from "./loader";
 import type { ChatContext } from "./chat-context";
 import type { SessionNotification } from "./types";
 
@@ -372,6 +373,7 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
           ctx.answerChars = 0;
         }
         ctx.streamBuffer += text;
+        setLoaderPhase(ctx, "answering…");
         // Counted per chunk (`[...s].length` per update): recounting the whole
         // buffer on every chunk would make a long answer quadratic.
         const chunkChars = [...text].length;
@@ -428,6 +430,7 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
     }
     case "agent_thought_chunk": {
       if (update.content?.type === "text") {
+        setLoaderPhase(ctx, "thinking…");
         if (!ctx.currentThought) {
           // A new reasoning burst starts a new tool group: close the one that
           // belonged to the previous thought/tool run (the Working node stays
@@ -462,6 +465,14 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
       // status must not demote an already finished block back to "in progress".
       const status = update.status ?? existing?.status ?? "";
       const title = update.title ?? existing?.title ?? update.toolCallId;
+      // Spinner phase: the tool's short name while it runs, "thinking…" once
+      // it is done (the model resumes). `shell · printf hi` → `shell`.
+      if (status === "completed" || status === "failed") {
+        setLoaderPhase(ctx, "thinking…");
+      } else {
+        const toolName = title.split(" · ")[0] || title;
+        setLoaderPhase(ctx, `running ${toolName}…`);
+      }
       const block = existing ?? new ToolCallBlock({
         onToggle: () => ctx.tui.requestRender(),
         // Only the alternate screen captures the mouse; on the main screen the
