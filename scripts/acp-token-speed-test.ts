@@ -104,6 +104,8 @@ function makeContext(): Fake {
     userMessageId: null,
     toolCallBlocks: new Map(),
     toolBlocks: [],
+    currentToolGroup: null,
+    toolGroups: [],
     blockMode: "closed",
     altScreen: false,
     busy: true,

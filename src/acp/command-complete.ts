@@ -46,7 +46,7 @@ export const CHAT_COMMANDS: readonly AutocompleteItem[] = [
   { value: "rename", label: "rename", description: "Rename the current session" },
   { value: "fork", label: "fork", description: "Copy the session and continue in the copy" },
   { value: "think", label: "think", description: "Expand or collapse the thinking blocks (`all`)" },
-  { value: "tool", label: "tool", description: "Expand or collapse the tool-call blocks (`all`)" },
+  { value: "tool", label: "tool", description: "Expand or collapse tool calls (`all`; `group` for the Tools · N nodes)" },
   { value: "timeout", label: "timeout", description: "Idle/tool watchdog: `/timeout 30m`, `/timeout tool 1h`, `reset`" },
   { value: "edit", label: "edit", description: "Edit the draft in $EDITOR (Ctrl+E)" },
   { value: "fetch", label: "fetch", description: "Fetch the model list from the provider's API" },

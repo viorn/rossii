@@ -146,7 +146,8 @@ warns in the TUI and keeps the ACP default.
   `overlay.ts` (framed / searchable lists),
   `timeouts.ts` (turn watchdogs: parsing, precedence, `planIdleAction`), `timeout-state.ts`
   (which layer won: env / project / set), `thought.ts` · `tool-call-block.ts` ·
-  `tool-call-content.ts` (the collapsible thinking and tool blocks)
+  `tool-call-content.ts` (the collapsible thinking and tool blocks) ,
+  `tools-group.ts` (the foldable `🛠 Tools · N` node grouping consecutive tool calls)
 - The chat itself is one module per responsibility, all sharing a `ChatContext`
   (`chat-context.ts`: the mutable state, themes, constants, `createChatContext`):
   `chat.ts` (~120 lines) only orchestrates — spawns `goose acp`, builds the context and
@@ -257,6 +258,22 @@ warns in the TUI and keeps the ACP default.
   the user toggled it by hand; `closeToolBlocks()` marks live blocks finished on `finishTurn`,
   agent exit and after the `session/load` replay, so a resumed conversation has no block stuck on
   "in progress".
+- Tools are grouped, thoughts are not: `src/acp/tools-group.ts` (`ToolsGroup`) wraps every
+  run of consecutive tool calls into one root-level `▸ 🛠 Tools · N · ✅ 2 · ❌ 1` node,
+  whose children are rendered under a tree prefix (`  ├─ ` / `  └─ `, continuation `  │  ` /
+  `     `, 5 columns — `PREFIX_WIDTH`, children render with `indent: 0`). Collapsing the group
+  hides its children; the bar keeps the count and status aggregate. Boundaries that close a
+  group (`closeToolGroup()` in `chat-stream.ts`): a new thought burst, a visible answer, a user
+  message (replay/steer), `finishTurn`, `submitPrompt`, `resetTranscript`; the next tool call
+  opens a fresh group. A tool call with no preceding thought is still a root `Tools · N`.
+  `ROSSII_ACP_BLOCKS` drives the group too (`closed` default = folded; `live` opens while tools
+  run and folds on `setFinished()`; `open`/`done` as for blocks), and a manual toggle (click on
+  the bar, `/tool group [toggle|expand|collapse] [all]`) outranks it. A click on a child line is
+  forwarded to that `ToolCallBlock`; `/tool expand|toggle` on a hidden leaf opens its group first
+  (`revealToolGroup`). The group tracks its own child geometry for mouse dispatch instead of
+  relying on `Container` (which cannot delegate through a wrapper with prefixes). Answer blocks
+  are deliberately not foldable. Tests: `scripts/acp-tools-group-test.ts` (component, mouse,
+  modes, stream grouping, `/tool` commands).
 - Session sets in chat mode (verified live on goose 1.50.0 and 1.57.0 via the probes described in
   `plans/acp-mode-review5.md`):
   - builtins → `goose acp --with-builtin <names>` **and** `{type:"builtin",name}` entries in the
@@ -468,6 +485,7 @@ warns in the TUI and keeps the ACP default.
   `session-config.ts`, `steer.ts`, `slash-commands.ts`, `command-complete.ts`,
   `model-options.ts`, the overlay components, the tool-call block + its
   `tool-call-content.ts` wire mapping, the streaming renderer (`scripts/acp-stream-test.ts`),
+  the tool-call group (`scripts/acp-tools-group-test.ts`),
   the db-backed session listing, and
   `scripts/worktree-test.ts` (real git in a temp repo: create/resume, dirty refusal,
   merged vs unmerged branch, path with spaces, no nested worktree) and
