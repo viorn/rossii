@@ -5,7 +5,7 @@
  * calls (until the next thought burst, answer, user message or turn end) are
  * now collected into one top-level node:
  *
- *   ▸ 🛠 Tools · 3 · ✅ 2 · ❌ 1 · click to expand
+ *   ▸ Tools · 3 · ✅ 2 · ❌ 1 · click to expand
  *     ├─ ✅ shell · 120 chars · click to expand
  *     ├─ ✅ shell · 84 chars · click to expand
  *     └─ ❌ shell · 40 chars · click to expand
@@ -35,7 +35,6 @@ import type { ToolCallBlock } from "./tool-call-block";
 
 // ─── Constants ───────────────────────────────────────────────────────────────
 
-const ICON = "🛠";
 
 /** Root-level indent: matches the one-column indent of every transcript block. */
 const ROOT_INDENT = 1;
@@ -90,6 +89,12 @@ export interface ToolsGroupOptions {
   clickable?: boolean;
   /** `ROSSII_ACP_BLOCKS` mode (./block-mode.ts); defaults to `closed`. */
   mode?: BlockMode;
+  /**
+   * Left indent of the group's bar. Defaults to the transcript's one column; a
+   * group nested in a `WorkingGroup` passes 0 because the outer group supplies
+   * the tree prefix.
+   */
+  indent?: number;
 }
 
 interface ChildLayout {
@@ -110,6 +115,7 @@ export class ToolsGroup implements Component {
   private readonly onToggle?: (expanded: boolean) => void;
   private readonly clickable: boolean;
   private readonly mode: BlockMode;
+  private readonly indent: number;
   /** Geometry of the last render, used to route mouse clicks to children. */
   private layout: { width: number; children: ChildLayout[] } | null = null;
 
@@ -117,6 +123,7 @@ export class ToolsGroup implements Component {
     this.onToggle = options?.onToggle;
     this.clickable = options?.clickable ?? true;
     this.mode = options?.mode ?? DEFAULT_BLOCK_MODE;
+    this.indent = options?.indent ?? ROOT_INDENT;
     this.expanded = startsExpanded(this.mode);
   }
 
@@ -178,7 +185,7 @@ export class ToolsGroup implements Component {
   }
 
   render(width: number): string[] {
-    const margin = width > ROOT_INDENT ? " ".repeat(ROOT_INDENT) : "";
+    const margin = width > this.indent ? " ".repeat(this.indent) : "";
     const inner = Math.max(1, width - margin.length);
     const lines = [margin + this.fitBar(this.renderBar(inner), inner)];
     if (!this.expanded) {
@@ -198,10 +205,10 @@ export class ToolsGroup implements Component {
     return lines;
   }
 
-  /** `▸ 🛠 Tools · 3 · ✅ 2 · ❌ 1 · click to expand`. */
+  /** `▸ Tools · 3 · ✅ 2 · ❌ 1 · click to expand`. */
   private renderBar(width: number): string {
     const arrow = this.expanded ? ARROW_OPEN : ARROW_CLOSED;
-    const parts = [`${arrow} ${ICON} Tools · ${this.children.length}`];
+    const parts = [`${arrow} Tools · ${this.children.length}`];
     const summary = summarizeStatuses(this.children);
     if (summary) parts.push(summary);
     const hint = hintAccent(this.hint(!this.expanded));

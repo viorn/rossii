@@ -121,6 +121,12 @@ export interface ThoughtBlockOptions {
    * expanded while streaming and after it finished. Defaults to `closed`.
    */
   mode?: BlockMode;
+  /**
+   * Left indent of every line. Defaults to the transcript's one column; a
+   * block inside a `WorkingGroup` passes 0 because the group supplies the tree
+   * prefix instead.
+   */
+  indent?: number;
 }
 
 export class ThoughtBlock implements Component {
@@ -140,11 +146,13 @@ export class ThoughtBlock implements Component {
   private onToggle?: (expanded: boolean) => void;
   private clickable: boolean;
   private mode: BlockMode;
+  private indent: number;
 
   constructor(options?: ThoughtBlockOptions) {
     this.onToggle = options?.onToggle;
     this.clickable = options?.clickable ?? true;
     this.mode = options?.mode ?? DEFAULT_BLOCK_MODE;
+    this.indent = options?.indent ?? INDENT;
     this.expanded = startsExpanded(this.mode);
   }
 
@@ -210,13 +218,13 @@ export class ThoughtBlock implements Component {
   render(width: number): string[] {
     // Subtracting the indent keeps every line inside the viewport; a block with
     // no text yet still shows its bar, so it can be collapsed.
-    const inner = Math.max(1, width - INDENT);
+    const margin = width > this.indent ? " ".repeat(this.indent) : "";
+    const inner = Math.max(1, width - margin.length);
     const lines = this.expanded
       ? this.md
         ? [...this.renderHeader(inner), ...this.md.render(inner)]
         : this.renderHeader(inner)
       : this.renderBar(inner);
-    const margin = " ".repeat(INDENT);
     return lines.map((line) => margin + line);
   }
 

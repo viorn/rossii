@@ -59,6 +59,8 @@ function makeContext(): { ctx: ChatContext; fake: FakeContext } {
     toolBlocks: [],
     currentToolGroup: null,
     toolGroups: [],
+    currentWorkGroup: null,
+    workGroups: [],
     blockMode: "closed",
     altScreen: true,
     busy: false,

@@ -106,6 +106,8 @@ function makeContext(): Fake {
     toolBlocks: [],
     currentToolGroup: null,
     toolGroups: [],
+    currentWorkGroup: null,
+    workGroups: [],
     blockMode: "closed",
     altScreen: false,
     busy: true,

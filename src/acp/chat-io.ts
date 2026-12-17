@@ -18,7 +18,7 @@ import {
   closeThought,
   closeMessage,
   closeUser,
-  closeToolGroup,
+  closeWorkingSegment,
   closeToolBlocks,
   dropSteer,
   endStreamBurst,
@@ -229,7 +229,7 @@ export function finishTurn(ctx: ChatContext, turnError?: string): void {
   closeUser(ctx);
   closeThought(ctx);
   closeMessage(ctx);
-  closeToolGroup(ctx);
+  closeWorkingSegment(ctx);
   closeToolBlocks(ctx);
   // The turn is over: the measured speed stays on the status bar, but the
   // window closes so the next turn is timed from its own first chunk.
@@ -265,7 +265,7 @@ export async function submitPrompt(ctx: ChatContext, text: string, attempt = 0):
   ctx.streamStartedAt = null;
   ctx.streamChars = 0;
   ctx.currentThought = null;
-  ctx.currentToolGroup = null;
+  closeWorkingSegment(ctx);
   closeUser(ctx);
   ctx.toolCallBlocks.clear();
   setLoader(ctx, steerHint(ctx));

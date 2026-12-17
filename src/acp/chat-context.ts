@@ -21,6 +21,7 @@ import { DEFAULT_PROFILE_SENTINEL } from "../rossii-config";
 import type { ThoughtBlock } from "./thought";
 import type { ToolCallBlock } from "./tool-call-block";
 import type { ToolsGroup } from "./tools-group";
+import type { WorkingGroup } from "./working-group";
 import { parseBlockMode, type BlockMode } from "./block-mode";
 import type { GooseCommand } from "./slash-commands";
 import { buildTimeouts } from "./timeout-state";
@@ -274,6 +275,10 @@ export interface ChatContext {
   currentToolGroup: ToolsGroup | null;
   /** Every `Tools · N` group of the conversation (for `/tool group`). */
   toolGroups: ToolsGroup[];
+  /** `Working` node currently collecting this segment's thoughts and tools. */
+  currentWorkGroup: WorkingGroup | null;
+  /** Every `Working` node of the conversation (for `/work`). */
+  workGroups: WorkingGroup[];
 
   // ── Steering ──
   activeRunId: string | null;
@@ -421,6 +426,8 @@ export function createChatContext(opts: AcpChatOptions): ChatContext {
     toolBlocks: [],
     currentToolGroup: null,
     toolGroups: [],
+    currentWorkGroup: null,
+    workGroups: [],
 
     // Steering
     activeRunId: null,

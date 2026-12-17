@@ -222,6 +222,8 @@ function makeContext(): Fake {
     toolBlocks: [],
     currentToolGroup: null,
     toolGroups: [],
+    currentWorkGroup: null,
+    workGroups: [],
     blockMode: "closed",
     altScreen: true,
     busy: false,
@@ -256,7 +258,9 @@ ok("consecutive tool calls share one top-level group", () => {
 ok("a tool call without a thought is still a root-level group", () => {
   const { ctx, transcript } = makeContext();
   toolCall(ctx, "t1");
-  assert.equal(transcript.children[0], ctx.toolGroups[0]);
+  const work = ctx.workGroups[0]!;
+  assert.equal(transcript.children[0], work, "the Working node is the root entry");
+  assert.equal(work.hasChild(ctx.toolGroups[0]!), true);
   assert.equal(ctx.toolGroups[0]!.childCount, 1);
 });
 
@@ -275,8 +279,13 @@ ok("a new thought closes the group; the next tool call opens a fresh one", () =>
   toolCall(ctx, "t3");
   assert.equal(ctx.toolGroups.length, 2);
   assert.equal(ctx.toolGroups[1]!.childCount, 1);
-  // thought, group, thought, group
-  assert.equal(transcript.children.length, 4);
+  // One Working node holds thought, tools, thought, tools.
+  assert.equal(transcript.children.length, 1);
+  assert.equal(ctx.workGroups.length, 1);
+  const work = ctx.workGroups[0]!;
+  assert.equal(work.childCount, 4);
+  assert.equal(work.hasChild(first), true);
+  assert.equal(work.hasChild(ctx.toolGroups[1]!), true);
 });
 
 ok("a visible answer closes the group; whitespace does not", () => {
@@ -301,7 +310,7 @@ ok("a visible answer closes the group; whitespace does not", () => {
   assert.equal(ctx.toolGroups.length, 2);
 });
 
-ok("a user message closes the group", () => {
+ok("a user message closes the group and the Working node", () => {
   const { ctx } = makeContext();
   toolCall(ctx, "t1");
   send(ctx, {
@@ -311,8 +320,11 @@ ok("a user message closes the group", () => {
   });
   assert.equal(ctx.currentToolGroup, null);
   assert.equal(ctx.toolGroups[0]!.isFinished, true);
+  assert.equal(ctx.currentWorkGroup, null);
+  assert.equal(ctx.workGroups[0]!.isFinished, true);
   toolCall(ctx, "t2");
   assert.equal(ctx.toolGroups.length, 2);
+  assert.equal(ctx.workGroups.length, 2, "the next call opens a new Working node");
 });
 
 ok("closeToolGroup finishes the group and clears the current slot", () => {
@@ -334,6 +346,7 @@ ok("`/tool expand` reveals the group before opening the leaf", () => {
   const group = ctx.toolGroups[0]!;
   assert.equal(group.isExpanded, false, "closed mode starts folded");
   toggleAllTools(ctx, ["expand"]);
+  assert.equal(ctx.workGroups[0]!.isExpanded, true, "the Working ancestor opens too");
   assert.equal(group.isExpanded, true, "the hidden leaf's group is opened");
   assert.equal(ctx.toolBlocks[0]!.isExpanded, true);
 });
