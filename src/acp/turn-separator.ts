@@ -8,13 +8,13 @@
  *
  *   ❯ first question
  *   answer…
- *   ┈┈┈┈┈┈┈┈┈┈┈ 2026-12-18 00:43 ┈┈┈┈┈┈┈┈┈┈┈
+ *   ┈┈┈┈┈┈┈┈┈┈┈ 2026-12-18 00:43:07 ┈┈┈┈┈┈┈┈┈┈┈
  *   ❯ second question
  *
- * The rule carries the local date and time the turn opened (`YYYY-MM-DD HH:MM`),
+ * The rule carries the local date and time the turn opened (`YYYY-MM-DD HH:MM:SS`),
  * centred: in a long resumed session it tells when each exchange happened instead
  * of leaving the user to guess from order alone. A narrow viewport drops the
- * date (just `HH:MM`), then falls back to a plain dashed rule.
+ * date (just `HH:MM:SS`), then falls back to a plain dashed rule.
  *
  * Every turn opens with one, including the first of a session: the rule carries
  * the date and time the turn opened, so even the first question says when the
@@ -54,14 +54,15 @@ const RESET = pc.isColorSupported ? "\x1b[0m" : "";
 
 // ─── Component ───────────────────────────────────────────────────────────────
 
-/** Local `HH:MM` of a moment. */
+/** Local `HH:MM:SS` of a moment. */
 export function formatTurnTime(date: Date): string {
   const hours = String(date.getHours()).padStart(2, "0");
   const minutes = String(date.getMinutes()).padStart(2, "0");
-  return `${hours}:${minutes}`;
+  const seconds = String(date.getSeconds()).padStart(2, "0");
+  return `${hours}:${minutes}:${seconds}`;
 }
 
-/** Local `YYYY-MM-DD HH:MM` — the label in the middle of the rule. */
+/** Local `YYYY-MM-DD HH:MM:SS` — the label in the middle of the rule. */
 export function formatTurnTimestamp(date: Date): string {
   const year = date.getFullYear();
   const month = String(date.getMonth() + 1).padStart(2, "0");
@@ -95,8 +96,8 @@ export class TurnSeparator implements Component {
   }
 
   /**
-   * `┈┈ 2026-12-18 00:43 ┈┈` centred in `inner` columns. A narrow viewport drops
-   * the date (`┈┈ 00:43 ┈┈`), then the label itself when even that does not fit.
+   * `┈┈ 2026-12-18 00:43:07 ┈┈` centred in `inner` columns. A narrow viewport drops
+   * the date (`┈┈ 00:43:07 ┈┈`), then the label itself when even that does not fit.
    */
   private rule(inner: number): string {
     // A space on each side keeps the digits off the dashes.

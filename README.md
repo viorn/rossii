@@ -141,7 +141,7 @@ set/provider/model from the project's history, and keeps everything changeable f
   opens an answer, so no empty `💬 Answer · 0 chars` bars appear. The status bar tracks the current
   set, context usage, tokens and cost.
 - **Turns** — a new question opens with a dim dashed rule carrying the date and time
-  (`┈┈ 2026-12-18 00:43 ┈┈`), so a long session reads as separate exchanges instead of one wall
+  (`┈┈ 2026-12-18 00:43:07 ┈┈`), so a long session reads as separate exchanges instead of one wall
   of text; a replayed history (`session/load`) gets the same rules as the live conversation
   did. Every question itself is a
   left-gutter quote (`▌ …`) in bold, so the user's words stand out from the answers.

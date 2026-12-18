@@ -175,8 +175,8 @@ warns in the TUI and keeps the ACP default.
   `ROSSII_CHAT_MAIN_SCREEN=1` switches back to `TuiMainScreen` (inline; the terminal owns
   scrollback, so any repaint — spinner, streamed chunk — pulls the view to the bottom)
 - Turn separator (`src/acp/turn-separator.ts`, unit-tested): `beginTurn(ctx)` draws a dim dashed
-  rule (`┈` × width, 256-colour 242, one-column indent) with the turn's local `YYYY-MM-DD HH:MM`
-  centred (`┈┈ 2026-12-18 00:43 ┈┈`; a narrow viewport drops the date, then the label) before every
+  rule (`┈` × width, 256-colour 242, one-column indent) with the turn's local `YYYY-MM-DD HH:MM:SS`
+  centred (`┈┈ 2026-12-18 00:43:07 ┈┈`; a narrow viewport drops the date, then the label) before every
   turn, the first of a session included, and bumps `ctx.turnsStarted`. Called from `submitPrompt` (live, next to the `❯ …` echo) and from the
   `user_message_chunk` replay path in `chat-stream.ts` — but NOT for a steer (`steerChunkId`), which
   belongs to the turn it was sent into. It is a `Component`, not a `Text`, because only

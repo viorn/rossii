@@ -41,10 +41,10 @@ ok("one line, as wide as the viewport", () => {
 });
 
 ok("it is dashes around a centred date-time label, not a solid rule", () => {
-  const moment = new Date(2026, 11, 18, 0, 43);
+  const moment = new Date(2026, 11, 18, 0, 43, 7);
   const body = plain(new TurnSeparator({ time: moment }).render(40)[0]!).trim();
-  assert.ok(body.includes(" 2026-12-18 00:43 "), body);
-  const [left, right] = body.split(" 2026-12-18 00:43 ");
+  assert.ok(body.includes(" 2026-12-18 00:43:07 "), body);
+  const [left, right] = body.split(" 2026-12-18 00:43:07 ");
   assert.equal(left, "┈".repeat(left!.length), "dashes on the left");
   assert.equal(right, "┈".repeat(right!.length), "dashes on the right");
   assert.ok(left!.length >= 1 && right!.length >= 1, "a dash on each side");
@@ -52,9 +52,9 @@ ok("it is dashes around a centred date-time label, not a solid rule", () => {
 });
 
 ok("a narrow rule drops the date, then the time, then the rule", () => {
-  const moment = new Date(2026, 11, 18, 0, 43);
+  const moment = new Date(2026, 11, 18, 0, 43, 7);
   const narrow = plain(new TurnSeparator({ time: moment }).render(18)[0]!).trim();
-  assert.equal(narrow, "┈┈┈┈┈ 00:43 ┈┈┈┈┈", "date dropped, time kept");
+  assert.equal(narrow, "┈┈┈ 00:43:07 ┈┈┈┈", "date dropped, time kept");
   const tiny = plain(new TurnSeparator({ time: moment }).render(5)[0]!).trim();
   assert.equal(tiny, "┈┈┈┈", "no label fits, plain dashes");
 });
