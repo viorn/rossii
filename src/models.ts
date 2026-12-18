@@ -39,24 +39,72 @@ export async function detectOllama(): Promise<OllamaModelInfo[] | null> {
 export interface ApiModelInfo {
   id: string;
   contextLimit?: number;
+  /** Input modalities the provider advertises, lower-cased
+   *  (`architecture.input_modalities`, `architecture.modality` like
+   *  `text+image->text`, or top-level `input_modalities`). */
+  inputModalities?: string[];
+  /** True when the provider advertises image input. goose's custom provider
+   *  JSON has no modality list — its only multimodal flag is
+   *  `supports_vision`, so that is what gets persisted. */
+  supportsVision?: boolean;
 }
 
 /**
  * Try to extract context limit from a model object returned by the API.
  * Standard OpenAI /v1/models doesn't include context window info,
- * but some custom providers (like KodikRouter) add extra fields.
+ * but some custom providers (like KodikRouter and RouterAI) add extra fields.
+ * RouterAI reports `context_length` (OpenRouter convention), KodikRouter
+ * `context_window`; both are handled.
  */
 function extractContextLimit(model: any): number | undefined {
   if (typeof model !== "object" || model === null) return undefined;
 
   // Various field names used by different providers
-  for (const field of ["context_limit", "max_context_length", "max_context", "context_window", "max_tokens"]) {
+  for (const field of ["context_limit", "max_context_length", "max_context", "context_window", "context_length", "max_tokens"]) {
     const val = model[field];
     if (val !== undefined && val !== null) {
       const num = Number(val);
       if (!isNaN(num) && num > 0) return num;
     }
   }
+  return undefined;
+}
+
+/**
+ * Input modalities a provider reports. KodikRouter and RouterAI both use the
+ * OpenRouter shape:
+ *   "architecture": { "modality": "text+image->text",
+ *                     "input_modalities": ["text", "image"] }
+ * and some providers put `input_modalities` / `modality` at the top level.
+ * Returns undefined when the response says nothing about modality.
+ */
+function extractInputModalities(model: any): string[] | undefined {
+  if (typeof model !== "object" || model === null) return undefined;
+
+  const list = model.architecture?.input_modalities ?? model.input_modalities;
+  if (Array.isArray(list)) {
+    const modalities = list
+      .filter((m: any) => typeof m === "string" && m.trim())
+      .map((m: string) => m.trim().toLowerCase());
+    if (modalities.length > 0) return modalities;
+  }
+
+  const modality = model.architecture?.modality ?? model.modality;
+  if (typeof modality === "string" && modality.includes("->")) {
+    const input = modality.split("->")[0];
+    const modalities = input
+      .split("+")
+      .map((m: string) => m.trim().toLowerCase())
+      .filter(Boolean);
+    if (modalities.length > 0) return modalities;
+  }
+
+  return undefined;
+}
+
+function extractSupportsVision(model: any, inputModalities?: string[]): boolean | undefined {
+  if (inputModalities) return inputModalities.includes("image");
+  if (typeof model?.supports_vision === "boolean") return model.supports_vision;
   return undefined;
 }
 
@@ -110,7 +158,14 @@ export async function fetchModels(provider: ProviderInfo): Promise<ApiModelInfo[
 
   const data: any = await response.json();
   return (data.data || [])
-    .map((m: any) => ({ id: m.id, contextLimit: extractContextLimit(m) }))
+    .map((m: any) => {
+      const inputModalities = extractInputModalities(m);
+      const supportsVision = extractSupportsVision(m, inputModalities);
+      const info: ApiModelInfo = { id: m.id, contextLimit: extractContextLimit(m) };
+      if (inputModalities) info.inputModalities = inputModalities;
+      if (supportsVision !== undefined) info.supportsVision = supportsVision;
+      return info;
+    })
     .sort((a: ApiModelInfo, b: ApiModelInfo) => a.id.localeCompare(b.id));
 }
 

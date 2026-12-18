@@ -248,9 +248,9 @@ export async function applyFetchedModel(ctx: ChatContext, model: ApiModelInfo, p
   // reports one) so both UIs see the same list.
   if (provider.name.startsWith("custom_") && !isModelInCustomProviderJson(provider.name, model.id)) {
     const contextLimit = model.contextLimit ?? 128_000;
-    if (addModelToCustomProviderJson(provider.name, model.id, contextLimit)) {
+    if (addModelToCustomProviderJson(provider.name, model.id, contextLimit, { supportsVision: model.supportsVision })) {
       ctx.transcript.addChild(new Text(
-        pc.dim(`⚙ Added "${model.id}" to ${provider.name} (context_limit: ${formatNumber(contextLimit)})`),
+        pc.dim(`⚙ Added "${model.id}" to ${provider.name} (context_limit: ${formatNumber(contextLimit)}${model.supportsVision ? ", supports_vision: true" : ""})`),
         1, 0,
       ));
     }
@@ -297,9 +297,10 @@ export async function fetchModelsForCurrentProvider(ctx: ChatContext): Promise<v
       models.map((model) => ({
         value: model.id,
         label: model.id,
-        description: model.contextLimit
-          ? `context: ${formatNumber(model.contextLimit)}`
-          : "context: 128k default",
+        description: [
+          model.contextLimit ? `context: ${formatNumber(model.contextLimit)}` : "context: 128k default",
+          ...(model.supportsVision ? ["vision"] : []),
+        ].join(" · "),
       })),
       readProjectMeta()?.modelHistory?.[ctx.currentProvider] ?? [],
     );

@@ -641,6 +641,7 @@ export async function stepModel(state: WizardState): Promise<Step> {
 
     if (modelChoice === "__api_fetch__") {
       let selectedApiContextLimit: number | undefined;
+      let selectedApiSupportsVision: boolean | undefined;
       try {
         const apiModels = await fetchModelsFromApi(providerCfg);
 
@@ -660,7 +661,10 @@ export async function stepModel(state: WizardState): Promise<Step> {
             options: apiModels.map((m) => ({
               label: m.id,
               value: m.id,
-              hint: m.contextLimit ? pc.dim(`context: ${formatNumber(m.contextLimit)}`) : pc.dim("context: 128k default"),
+              hint: pc.dim([
+                m.contextLimit ? `context: ${formatNumber(m.contextLimit)}` : "context: 128k default",
+                ...(m.supportsVision ? ["vision"] : []),
+              ].join(" · ")),
             })),
             maxItems: 15,
             filter: (search, opt) => {
@@ -671,7 +675,9 @@ export async function stepModel(state: WizardState): Promise<Step> {
 
           if (isCancel(apiModelChoice)) { step = "model"; continue; }
           modelValue = apiModelChoice as string;
-          selectedApiContextLimit = apiModels.find((m) => m.id === modelValue)?.contextLimit;
+          const selectedApiModel = apiModels.find((m) => m.id === modelValue);
+          selectedApiContextLimit = selectedApiModel?.contextLimit;
+          selectedApiSupportsVision = selectedApiModel?.supportsVision;
         }
       } catch (err) {
         log.error(pc.red(`Failed to fetch models: ${err}`));
@@ -705,8 +711,8 @@ export async function stepModel(state: WizardState): Promise<Step> {
           const contextLimit = !isCancel(ctxInput) && (ctxInput as string).trim()
             ? Number((ctxInput as string).trim())
             : apiCtxLimit ?? 128000;
-          if (addModelToCustomProviderJson(selectedProviderName, modelValue, contextLimit)) {
-            log.success(pc.green(`✓ Added "${modelValue}" (context_limit: ${formatNumber(contextLimit)}) to ${selectedProviderName} provider config`));
+          if (addModelToCustomProviderJson(selectedProviderName, modelValue, contextLimit, { supportsVision: selectedApiSupportsVision })) {
+            log.success(pc.green(`✓ Added "${modelValue}" (context_limit: ${formatNumber(contextLimit)}${selectedApiSupportsVision ? ", supports_vision: true" : ""}) to ${selectedProviderName} provider config`));
           } else {
             log.warn(pc.yellow(`⚠ Could not update provider config`));
           }

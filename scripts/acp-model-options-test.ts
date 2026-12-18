@@ -89,6 +89,11 @@ ok("the JSON context limit becomes the description", () => {
   assert.equal(merged[0].description, "context: 131 072");
 });
 
+ok("supports_vision from the JSON becomes a vision hint", () => {
+  const merged = mergeModelOptions([], [{ name: "m", contextLimit: 131_072, supportsVision: true }]);
+  assert.equal(merged[0].description, "context: 131 072 · vision");
+});
+
 ok("a model without a context limit has no description", () => {
   const merged = mergeModelOptions([], [{ name: "m" }]);
   assert.equal(merged[0].description, undefined);

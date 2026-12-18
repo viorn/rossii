@@ -124,6 +124,51 @@ ok("context limits are extracted from both field names", async () => {
   assert.equal(byId.get("b-model"), undefined);
 });
 
+ok("context_length (RouterAI/OpenRouter) is extracted too", async () => {
+  reset();
+  body = { data: [{ id: "r-model", context_length: 1048576 }] };
+  const models = await fetchModels(provider());
+  body = { data: [{ id: "b-model" }, { id: "a-model", context_limit: 32000 }, { id: "c-model", max_context_length: 64000 }] };
+  assert.equal(models[0].id, "r-model");
+  assert.equal(models[0].contextLimit, 1048576);
+});
+
+ok("modality is extracted from architecture.input_modalities and modality string", async () => {
+  reset();
+  body = {
+    data: [
+      {
+        id: "vision-model",
+        context_window: 131072,
+        architecture: { modality: "text+image->text", input_modalities: ["text", "image"], output_modalities: ["text"] },
+      },
+      {
+        id: "text-model",
+        context_window: 65536,
+        architecture: { modality: "text->text", input_modalities: ["text"], output_modalities: ["text"] },
+      },
+      {
+        id: "modality-only",
+        architecture: { modality: "text+image+video->text" },
+      },
+      { id: "legacy-vision", supports_vision: true },
+      { id: "plain" },
+    ],
+  };
+  const models = await fetchModels(provider());
+  body = { data: [{ id: "b-model" }, { id: "a-model", context_limit: 32000 }, { id: "c-model", max_context_length: 64000 }] };
+  const byId = new Map(models.map((m) => [m.id, m]));
+  assert.deepEqual(byId.get("vision-model")?.inputModalities, ["text", "image"]);
+  assert.equal(byId.get("vision-model")?.supportsVision, true);
+  assert.deepEqual(byId.get("text-model")?.inputModalities, ["text"]);
+  assert.equal(byId.get("text-model")?.supportsVision, false);
+  assert.deepEqual(byId.get("modality-only")?.inputModalities, ["text", "image", "video"]);
+  assert.equal(byId.get("modality-only")?.supportsVision, true);
+  assert.equal(byId.get("legacy-vision")?.supportsVision, true);
+  assert.equal(byId.get("plain")?.supportsVision, undefined);
+  assert.equal(byId.get("plain")?.inputModalities, undefined);
+});
+
 ok("an empty list is not an error", async () => {
   reset();
   body = { data: [] };

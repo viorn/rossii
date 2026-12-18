@@ -41,6 +41,7 @@ export interface GooseModelOption {
 export interface CustomProviderModelOption {
   name: string;
   contextLimit?: number;
+  supportsVision?: boolean;
 }
 
 /**
@@ -60,12 +61,13 @@ export function mergeModelOptions(
     // may still repeat an id; the menu lists it once.
     if (known.has(model.name)) continue;
     known.add(model.name);
+    const details: string[] = [];
+    if (model.contextLimit) details.push(`context: ${formatNumber(model.contextLimit)}`);
+    if (model.supportsVision) details.push("vision");
     extras.push({
       value: model.name,
       label: model.name,
-      description: model.contextLimit
-        ? `context: ${formatNumber(model.contextLimit)}`
-        : undefined,
+      description: details.length > 0 ? details.join(" · ") : undefined,
     });
   }
   return [

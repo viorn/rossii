@@ -230,7 +230,17 @@ export function isModelInCustomProviderJson(providerName: string, modelName: str
  * @param contextLimit - Optional context window size. If not provided, defaults to 128000.
  * Returns true if added, false if already present or on error.
  */
-export function addModelToCustomProviderJson(providerName: string, modelName: string, contextLimit?: number): boolean {
+export interface CustomProviderModelExtra {
+  /** Advertised image input → goose's `supports_vision` model flag. */
+  supportsVision?: boolean;
+}
+
+export function addModelToCustomProviderJson(
+  providerName: string,
+  modelName: string,
+  contextLimit?: number,
+  extra?: CustomProviderModelExtra,
+): boolean {
   const filePath = join(CUSTOM_PROVIDERS_DIR, `${providerName}.json`);
   if (!existsSync(filePath)) return false;
   try {
@@ -245,7 +255,9 @@ export function addModelToCustomProviderJson(providerName: string, modelName: st
     });
     if (already) return false;
 
-    data.models.push({ name: modelName, context_limit: contextLimit ?? 128000 });
+    const entry: Record<string, unknown> = { name: modelName, context_limit: contextLimit ?? 128000 };
+    if (extra?.supportsVision) entry.supports_vision = true;
+    data.models.push(entry);
     writeFileSync(filePath, JSON.stringify(data, null, 2), "utf-8");
     return true;
   } catch {
@@ -260,6 +272,7 @@ export function addModelToCustomProviderJson(providerName: string, modelName: st
 export interface CustomProviderModel {
   name: string;
   contextLimit?: number;
+  supportsVision?: boolean;
 }
 
 export function getCustomProviderModels(providerName: string): CustomProviderModel[] {
@@ -270,7 +283,11 @@ export function getCustomProviderModels(providerName: string): CustomProviderMod
     if (!Array.isArray(data.models)) return [];
     return data.models.map((m: any) => {
       if (typeof m === "string") return { name: m, contextLimit: undefined };
-      return { name: m.name, contextLimit: m.context_limit ?? undefined };
+      return {
+        name: m.name,
+        contextLimit: m.context_limit ?? undefined,
+        supportsVision: m.supports_vision === true ? true : undefined,
+      };
     });
   } catch {
     return [];
