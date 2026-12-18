@@ -11,7 +11,7 @@ Goose TUI is an opt-in fallback (`ROSSII_ACP_MODE=classic`).
 
 > **⚠ Tested only on Linux.** May work on macOS (no `secret-tool`, file-based secrets work). Windows is not supported.
 >
-> Requires a Goose build with the `acp` subcommand — verified on **1.50.0** and **1.57.0**.
+> Requires a Goose build with the `acp` subcommand — verified on **1.50.0**, **1.57.0** and **1.64.0**.
 
 > **Renamed in 3.0.0.** The project was called **cgoose** up to 2.4.0 — *Anser rossii*, Ross's goose, is
 > the smallest goose there is.

@@ -84,7 +84,7 @@ toolMs: 1800000                                     # optional default for the t
 ### "None" vs "Default" vs a set
 
 - **None** (`""`) → classic: `--no-profile` only, a session with **no extensions at all**;
-  chat: `_meta.enabledExtensions: []` — no profile and (1.50.0 / 1.57.0) no extensions at all; some builds
+  chat: `_meta.enabledExtensions: []` — no profile and (1.50.0 / 1.57.0 / 1.64.0) no extensions at all; some builds
   inject their own `developer`, which rossii treats as allowed but never adds or removes
 - **Default** (`__default__` sentinel in `src/launcher.ts`) → no flags at all, so Goose loads the profile from `~/.config/goose/config.yaml`; chat sends no `enabledExtensions` at all
 - **Set** → exactly the flags/typed list derived from the set
@@ -317,7 +317,7 @@ warns in the TUI and keeps the ACP default.
   `chat-stream.ts`), so a hidden target is never toggled invisibly. Tests:
   `scripts/acp-tools-group-test.ts` and `scripts/acp-working-group-test.ts` (component,
   mouse, modes, nesting and stream grouping, `/work` `/tool` `/think` commands).
-- Session sets in chat mode (verified live on goose 1.50.0 and 1.57.0):
+- Session sets in chat mode (verified live on goose 1.50.0, 1.57.0 and 1.64.0):
   - builtins → `goose acp --with-builtin <names>` **and** `{type:"builtin",name}` entries in the
     typed list (goose dedupes by name)
   - `session/new._meta.enabledExtensions` (typed `GooseExtension[]`, built by
@@ -516,7 +516,7 @@ warns in the TUI and keeps the ACP default.
   `[acp]` — listing reads `sessions.db` directly (`src/sessions.ts`, types `user`/`scheduled`/`acp`),
   because `goose session list` reports only `user` + `scheduled`; resume uses `--session-id`,
   which has no `session_type` filter (`--name` resolves through `list_sessions()` and failed on ACP ids)
-- Requires a goose with the `acp` subcommand (1.50.0 and 1.57.0 verified; `_goose/unstable/*` methods degrade
+- Requires a goose with the `acp` subcommand (1.50.0, 1.57.0 and 1.64.0 verified; `_goose/unstable/*` methods degrade
   to warnings when absent); `launchGooseAcp` checks `goose acp --help` at startup and falls
   back to the classic TUI otherwise
 - Sessions listing/deletion uses `bun:sqlite` (`src/sessions.ts`): no external `sqlite3`
