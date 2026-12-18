@@ -132,8 +132,7 @@ export function closeMessage(ctx: ChatContext): void {
 /**
  * Wipe the transcript and every per-conversation streaming ref — a session
  * switch or a new session must not inherit the previous conversation's blocks,
- * buffers or turn counter (otherwise the first exchange of the new session
- * would open with a turn separator meant for the old one).
+ * buffers or turn counter.
  *
  * The header and status lines live outside the transcript container, so they
  * survive the clear; `renderHeader`/`renderStatus` refresh their text anyway.
@@ -414,8 +413,9 @@ export function handleSessionUpdate(ctx: ChatContext, notification: SessionNotif
         }
         if (!ctx.userLine) {
           // A replayed user message opens a turn, so the dashed rule appears in
-          // a resumed conversation exactly as it did live. A steer (`sId`) is
-          // part of the turn it was sent into, not a new one.
+          // a resumed conversation exactly as it did live (including before the
+          // first one). A steer (`sId`) is part of the turn it was sent into,
+          // not a new one.
           if (!sId) beginTurn(ctx);
           ctx.userLine = new UserMessage("");
           ctx.transcript.addChild(ctx.userLine);

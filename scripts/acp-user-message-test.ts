@@ -16,6 +16,7 @@ import assert from "node:assert/strict";
 import { Container, Text, visibleWidth } from "@earendil-works/pi-tui";
 
 import { UserMessage } from "../src/acp/user-message.ts";
+import { TurnSeparator } from "../src/acp/turn-separator.ts";
 import { handleSessionUpdate } from "../src/acp/chat-stream.ts";
 import { queuePrompt } from "../src/acp/chat-io.ts";
 import type { ChatContext } from "../src/acp/chat-context.ts";
@@ -127,8 +128,9 @@ ok("replay renders a user message through UserMessage and updates it per chunk",
   const { ctx, transcript } = makeContext();
   send(ctx, { sessionUpdate: "user_message_chunk", messageId: "u1", content: { type: "text", text: "раз" } });
   send(ctx, { sessionUpdate: "user_message_chunk", messageId: "u1", content: { type: "text", text: "\nдва" } });
-  assert.equal(transcript.children.length, 1, "chunks of one message merge");
-  const line = transcript.children[0]!;
+  assert.equal(transcript.children.length, 2, "one separator, then the merged message");
+  assert.ok(transcript.children[0] instanceof TurnSeparator, "the first turn opens with a separator");
+  const line = transcript.children[1]!;
   assert.ok(line instanceof UserMessage, "the block is a UserMessage");
   const rendered = (line as UserMessage).render(80).map(plain);
   assert.deepEqual(rendered, [" ▌ раз", " ▌ два"]);

@@ -177,15 +177,14 @@ warns in the TUI and keeps the ACP default.
 - Turn separator (`src/acp/turn-separator.ts`, unit-tested): `beginTurn(ctx)` draws a dim dashed
   rule (`┈` × width, 256-colour 242, one-column indent) with the turn's local `YYYY-MM-DD HH:MM`
   centred (`┈┈ 2026-12-18 00:43 ┈┈`; a narrow viewport drops the date, then the label) before every
-  turn after the first and bumps `ctx.turnsStarted`. Called from `submitPrompt` (live, next to the `❯ …` echo) and from the
+  turn, the first of a session included, and bumps `ctx.turnsStarted`. Called from `submitPrompt` (live, next to the `❯ …` echo) and from the
   `user_message_chunk` replay path in `chat-stream.ts` — but NOT for a steer (`steerChunkId`), which
   belongs to the turn it was sent into. It is a `Component`, not a `Text`, because only
   `render(width)` knows the transcript width (alternate screen vs inline, terminal resize).
   A session switch (`/session`) or a new session wipes the transcript entirely
   (`resetTranscript` in `chat-stream.ts`: children, block lists, streaming buffers, steer
-  residue and `turnsStarted`), so a conversation never inherits the previous session's state
-  and the first exchange of any session goes without a separator; a fork keeps the on-screen
-  transcript, because the fork's stored history is a copy of exactly what is displayed.
+  residue and `turnsStarted`), so a conversation never inherits the previous session's state;
+  a fork keeps the on-screen transcript, because the fork's stored history is a copy of exactly what is displayed.
 - User message (`src/acp/user-message.ts`, unit-tested): every question is a `UserMessage`
   component — cyan `▌` gutter on every wrapped line, bold text with a one-column indent; the live
   path (`submitPrompt` in `chat-io.ts`) and the replay path (`user_message_chunk` in

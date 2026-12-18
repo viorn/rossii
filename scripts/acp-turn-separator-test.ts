@@ -5,8 +5,8 @@
  * The dashed rule is the only visual boundary between two exchanges, so the
  * checks pin the three things that would make it wrong: it must fill exactly
  * the viewport width (an overlong line is clipped and eats the marker column),
- * it must be dashes rather than a solid rule, and it must not appear before the
- * first turn of a session.
+ * it must be dashes rather than a solid rule, and it must appear before every
+ * turn of a session — the first included.
  *
  * Usage: bun scripts/acp-turn-separator-test.ts
  */
@@ -74,39 +74,41 @@ ok("invalidate is a no-op (the line has no state)", () => {
   assert.equal(separator.render(10).length, 1);
 });
 
-// ─── Between turns only ─────────────────────────────────────────────────────
+// ─── Before every turn ─────────────────────────────────────────────────────
 
-ok("the first turn of a session gets no separator", () => {
+ok("the first turn of a session gets a separator", () => {
   const ctx = fakeCtx();
   const separator = beginTurn(ctx);
-  assert.equal(separator, null);
+  assert.ok(separator, "the first turn returns the separator");
   assert.equal(ctx.turnsStarted, 1);
-  assert.equal(ctx.transcript.children.length, 0, "nothing was inserted");
+  assert.deepEqual(ctx.transcript.children, [separator]);
 });
 
 ok("every later turn opens with one", () => {
   const ctx = fakeCtx();
-  beginTurn(ctx); // first turn
+  const first = beginTurn(ctx); // first turn
   const second = beginTurn(ctx);
   assert.ok(second, "the second turn returns the separator");
   assert.equal(ctx.turnsStarted, 2);
-  assert.deepEqual(ctx.transcript.children, [second]);
+  assert.deepEqual(ctx.transcript.children, [first, second]);
 
   const third = beginTurn(ctx);
   assert.ok(third);
   assert.equal(ctx.turnsStarted, 3);
-  assert.deepEqual(ctx.transcript.children, [second, third]);
+  assert.deepEqual(ctx.transcript.children, [first, second, third]);
 });
 
 ok("the separator is inserted where the turn starts (in order)", () => {
   const ctx = fakeCtx();
-  beginTurn(ctx);
+  const first = beginTurn(ctx);
   const marker = { render: () => ["❯ question"], invalidate: () => {} };
   ctx.transcript.addChild(marker);
-  beginTurn(ctx);
-  assert.equal(ctx.transcript.children.length, 2);
-  assert.equal(ctx.transcript.children[0], marker);
-  assert.ok(ctx.transcript.children[1] instanceof TurnSeparator, "the rule comes before the question");
+  const second = beginTurn(ctx);
+  assert.equal(ctx.transcript.children.length, 3);
+  assert.equal(ctx.transcript.children[0], first);
+  assert.equal(ctx.transcript.children[1], marker);
+  assert.ok(ctx.transcript.children[2] === second && second instanceof TurnSeparator,
+    "the rule comes before the question");
 });
 
 // ─── Run all checks ─────────────────────────────────────────────────────────

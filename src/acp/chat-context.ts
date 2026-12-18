@@ -276,8 +276,7 @@ export interface ChatContext {
   thoughtBlocks: ThoughtBlock[];
   /**
    * How many turns this transcript has shown. `beginTurn()` draws the dashed
-   * separator between turns only, so the first exchange of a session goes
-   * without one (see ./turn-separator.ts).
+   * separator before every turn, including the first (see ./turn-separator.ts).
    */
   turnsStarted: number;
   userLine: UserMessage | null;

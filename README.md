@@ -142,8 +142,8 @@ set/provider/model from the project's history, and keeps everything changeable f
   set, context usage, tokens and cost.
 - **Turns** — a new question opens with a dim dashed rule carrying the date and time
   (`┈┈ 2026-12-18 00:43 ┈┈`), so a long session reads as separate exchanges instead of one wall
-  of text; the first exchange of a session goes without it, and a replayed history
-  (`session/load`) gets the same rules as the live conversation did. Every question itself is a
+  of text; a replayed history (`session/load`) gets the same rules as the live conversation
+  did. Every question itself is a
   left-gutter quote (`▌ …`) in bold, so the user's words stand out from the answers.
   Switching sessions (`/session`) or starting a new one clears the screen — the previous
   conversation is not carried over (a fork keeps it, since the copy starts as that conversation).

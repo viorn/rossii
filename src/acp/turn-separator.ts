@@ -16,10 +16,11 @@
  * of leaving the user to guess from order alone. A narrow viewport drops the
  * date (just `HH:MM`), then falls back to a plain dashed rule.
  *
- * Only between turns — the first exchange of a session starts right under the
- * startup hints, where a rule would separate nothing. `beginTurn()` counts the
- * turns, so the same rule appears on a replayed history (`session/load`): the
- * resumed conversation looks like the one that was left behind.
+ * Every turn opens with one, including the first of a session: the rule carries
+ * the date and time the turn opened, so even the first question says when the
+ * conversation started. `beginTurn()` counts the turns, so the same rule
+ * appears on a replayed history (`session/load`): the resumed conversation
+ * looks like the one that was left behind.
  *
  * The line is a `Component` rather than a `Text` because only `render(width)`
  * knows how wide the transcript is: the alternate screen and the inline
@@ -115,13 +116,13 @@ export class TurnSeparator implements Component {
 }
 
 /**
- * Open a new turn: draw the separator (except before the first one) and count
- * the turn. Returns the separator component so a caller — the replay path, which
- * may have to drop it again — can undo the insert.
+ * Open a new turn: draw the separator and count the turn. Returns the
+ * separator component so a caller — the replay path, which may have to drop
+ * it again — can undo the insert.
  */
-export function beginTurn(ctx: ChatContext): TurnSeparator | null {
-  const separator = ctx.turnsStarted > 0 ? new TurnSeparator() : null;
-  if (separator) ctx.transcript.addChild(separator);
+export function beginTurn(ctx: ChatContext): TurnSeparator {
+  const separator = new TurnSeparator();
+  ctx.transcript.addChild(separator);
   ctx.turnsStarted += 1;
   return separator;
 }
