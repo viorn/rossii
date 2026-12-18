@@ -10,3 +10,6 @@ ${OUTFILE}
 .gigacode_vsc/
 .agents/protocols/
 task_log.txt
+/target
+web/dist/
+web/node_modules/
