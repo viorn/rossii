@@ -14,7 +14,7 @@ Goose TUI is an opt-in fallback (`ROSSII_ACP_MODE=classic`).
 > Requires a Goose build with the `acp` subcommand — verified on **1.50.0** and **1.57.0**.
 
 > **Renamed in 3.0.0.** The project was called **cgoose** up to 2.4.0 — *Anser rossii*, Ross's goose, is
-> the smallest goose there is (the old name and docs are kept in [`docs/legacy-classic.md`](docs/legacy-classic.md)).
+> the smallest goose there is.
 > Settings are read from `~/.config/rossii`, falling back to the old `~/.config/cgoose`, and the
 > `ROSSII_*` environment variables still honour their `CGOOSE_*` spellings.
 
@@ -598,11 +598,7 @@ the setup wizard still uses [Clack](https://github.com/natemoo-re/clack) prompts
 ## Legacy: before the ACP renderer
 
 Up to v2.2 rossii was a Clack wizard that prepared the flags and launched `goose session` — the
-setup workflow, with Goose's own TUI doing the talking. That description is kept for history,
-including a comparison of what it could and could not do:
-
-- [docs/legacy-classic.md](docs/legacy-classic.md) — archived README (English)
-- [docs/legacy-classic.ru.md](docs/legacy-classic.ru.md) — архивный README (по-русски)
+setup workflow, with Goose's own TUI doing the talking.
 
 The classic path still exists in the code: `ROSSII_ACP_MODE=classic` hands the terminal to
 `goose session` with the same session sets, worktrees and per-project history.

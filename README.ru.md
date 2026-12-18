@@ -13,7 +13,7 @@ TUI Goose остался опцией (`ROSSII_ACP_MODE=classic`).
 > Нужен Goose с подкомандой `acp` — проверено на **1.50.0** и **1.57.0**.
 
 > **Переименован в 3.0.0.** До 2.4.0 проект назывался **cgoose** — теперь *Anser rossii*, гусь Росса,
-> самый мелкий гусь (старое имя и описание сохранены в [`docs/legacy-classic.ru.md`](docs/legacy-classic.ru.md)).
+> самый мелкий гусь.
 > Настройки читаются из `~/.config/rossii` с фолбэком на старый `~/.config/cgoose`, а переменные
 > `ROSSII_*` по-прежнему понимают написание `CGOOSE_*`.
 
@@ -586,11 +586,7 @@ bun run acp:smoke # AcpClient без TUI
 ## Legacy: до ACP-рендерера
 
 До v2.2 rossii был визардом на Clack: он собирал флаги и запускал `goose session`, а разговаривал с
-вами родной TUI Goose. То описание сохранено как история — вместе с тем, что та версия умела и чего
-не умела:
-
-- [docs/legacy-classic.ru.md](docs/legacy-classic.ru.md) — архивный README (по-русски)
-- [docs/legacy-classic.md](docs/legacy-classic.md) — archived README (English)
+вами родной TUI Goose.
 
 Классический путь жив и в коде: `ROSSII_ACP_MODE=classic` отдаёт терминал `goose session` с теми же
 наборами, worktree и историей по проектам.
