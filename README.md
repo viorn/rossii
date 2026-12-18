@@ -161,7 +161,9 @@ set/provider/model from the project's history, and keeps everything changeable f
   turn, and a steer still in the queue dies with it: the chat says so and hands the text back to
   the composer. On a goose without steering the chat warns once and sends the text as a normal
   prompt after the turn; `ROSSII_ACP_STEER=0` turns the feature off, and then Enter during a turn
-  does nothing and the draft stays in the composer.
+  does nothing and the draft stays in the composer. While a turn runs, the empty composer shows
+  the two keys as a dim placeholder (`Enter — add to this turn · Esc — cancel`) that disappears
+  as soon as you type.
 - **History** — resuming replays the conversation into the chat; sessions are read straight from
   `sessions.db`, so sessions created by `goose` itself are listed too.
 - **Watchdogs** — a silent agent is cancelled (5 minutes), but only when it is really silent: a
@@ -542,7 +544,7 @@ rossii (Bun + pi-tui) ── stdio JSON-RPC 2.0 ──> goose acp
 | `src/acp/overlay.ts` | framed and searchable overlay components |
 | `src/acp/block-mode.ts` | `ROSSII_ACP_BLOCKS`: when the thinking and tool blocks are open |
 | `src/acp/turn-separator.ts` | the dashed rule (with the date/time) between two turns |
-| `src/acp/hint-editor.ts` | the composer input: the `Editor` with the turn's key hints in its top border |
+| `src/acp/hint-editor.ts` | the composer input: the `Editor` with the turn's key hints as a placeholder while empty |
 | `src/acp/user-message.ts` | the user-message block (`▌` gutter, bold, wrapped) |
 | `src/acp/thought.ts` | the collapsible thinking block (`/think`) |
 | `src/acp/tool-call-block.ts` | the collapsible tool call block (`/tool`) |

@@ -201,24 +201,36 @@ ok("setLoader(ctx, null) hides the loader and clears the phase", () => {
   assert.equal(editor.hint, "", "the hint leaves with the loader");
 });
 
-// ─── Composer border hint ───────────────────────────────────────────────────
+// ─── Composer placeholder hint ──────────────────────────────────────────────
 
-ok("the composer border carries the turn hint", () => {
+ok("the composer shows the turn hint as a placeholder in an empty field", () => {
   const tui = { terminal: { rows: 24 }, requestRender: () => {} } as unknown as TUI;
   const editor = new HintEditor(tui, { borderColor: (s: string) => s } as never, { paddingX: 1 });
-  const plain = (line: string): string => line.replace(/\x1b\[[0-9;]*m/g, "");
+  const plain = (line: string): string =>
+    line.replace(/\x1b\[[0-9;]*m/g, "").replace(/\x1b_[^\x07]*\x07/g, "");
 
   assert.equal(visibleWidth(editor.render(40)[0]!), 40);
+  assert.equal(plain(editor.render(60)[0]!), "─".repeat(60), "the border stays plain");
+
   editor.setHint("Enter — add to this turn · Esc — cancel");
-  const line = editor.render(60)[0]!;
-  assert.ok(plain(line).includes(" Enter — add to this turn · Esc — cancel "), line);
-  assert.equal(visibleWidth(line), 60, "the hint stays inside the border width");
+  const lines = editor.render(60);
+  const input = lines[1]!;
+  assert.ok(plain(input).includes("Enter — add to this turn · Esc — cancel"), input);
+  assert.equal(visibleWidth(input), 60, "the hint stays inside the field width");
+  assert.equal(plain(lines[0]!), "─".repeat(60), "the hint is not in the border");
 
-  const narrow = editor.render(10)[0]!;
-  assert.ok(!plain(narrow).includes("Enter"), "a narrow viewport keeps the plain border");
+  const narrow = editor.render(10)[1]!;
+  assert.equal(visibleWidth(narrow), 10, "a narrow field keeps the line width");
+  assert.ok(plain(narrow).includes("…"), "a narrow field truncates the hint");
 
+  editor.setText("hi");
+  const typed = plain(editor.render(60)[1]!);
+  assert.ok(typed.includes("hi"), typed);
+  assert.ok(!typed.includes("Enter"), "typing hides the placeholder");
+
+  editor.setText("");
   editor.setHint("");
-  assert.equal(plain(editor.render(60)[0]!), "─".repeat(60));
+  assert.equal(plain(editor.render(60)[1]!).trim(), "");
 });
 
 // ─── Runner ─────────────────────────────────────────────────────────────────

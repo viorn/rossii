@@ -4,8 +4,8 @@
  * The loader shows the phase of the running turn (`thinking…`, `answering…`,
  * `running shell…`, `waiting for permission…`), and `cancelling…` once the
  * turn is being cancelled. The keyboard hints (`Enter — add to this turn ·
- * Esc — cancel`) belong to the composer, so they go to the editor's border
- * (`HintEditor.setHint`), not to this line.
+ * Esc — cancel`) belong to the composer, so they go to the editor's
+ * placeholder (`HintEditor.setHint`), not to this line.
  *
  * Functions: setLoader, setLoaderPhase, setLoaderCancelling, loaderMessage,
  * turnHint.
@@ -13,7 +13,7 @@
 
 import type { ChatContext } from "./chat-context";
 
-/** Keyboard hints for the running turn, shown in the composer's border. */
+/** Keyboard hints for the running turn, shown as the composer's placeholder. */
 export function turnHint(ctx: ChatContext): string {
   if (!ctx.steeringEnabled) return "";
   if (!ctx.steerSupported) return "Esc — cancel";
@@ -28,7 +28,7 @@ export function loaderMessage(_ctx: ChatContext, phase: string): string {
 /** The phase text that owns the line while a cancel is in flight. */
 export const CANCELLING = "cancelling…";
 
-/** Push the hint into the composer border (no-op when the editor has none). */
+/** Push the hint into the composer placeholder (no-op when the editor has none). */
 function setEditorHint(ctx: ChatContext, hint: string): void {
   const editor = ctx.editor as unknown as { setHint?: (text: string) => void } | undefined;
   editor?.setHint?.(hint);

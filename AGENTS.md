@@ -165,8 +165,9 @@ warns in the TUI and keeps the ACP default.
   chunks, `waiting for permission…`, `cancelling…` owns the line once a cancel
   is in flight; `setLoaderPhase` dedups and ignores an idle/cancelled turn) and
   `hint-editor.ts` (`HintEditor extends Editor`: the keyboard hints `Enter — add to this
-  turn · Esc — cancel` live in the composer's top border, not on the spinner line, and
-  disappear while cancelling / when the turn ends)
+  turn · Esc — cancel` are drawn as a dim placeholder inside the input line while the
+  composer is empty, not on the spinner line, and disappear as soon as there is text,
+  while cancelling, and when the turn ends)
 - Classic mode still lives in `src/launcher.ts`; shared launch preparation (worktree,
   env, secrets) is `prepareLaunch()`, used by both modes
 - Rendering: the chat owns the **alternate screen** — `TuiAltScreen` with an explicit
