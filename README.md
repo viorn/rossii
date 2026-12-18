@@ -9,6 +9,11 @@ discovery.
 It is not a wrapper that types `goose session` for you anymore. The chat *is* rossii; the classic
 Goose TUI is an opt-in fallback (`ROSSII_ACP_MODE=classic`).
 
+> **A personal project first.** rossii exists because I wanted a better chat for Goose and I use it
+> every day. It is shaped by my own setup — Linux, the Goose builds I happen to run, my providers — so
+> there is no support promise and no roadmap beyond what I need. Issues and PRs are welcome; an SLA
+> is not.
+>
 > **⚠ Tested only on Linux.** May work on macOS (no `secret-tool`, file-based secrets work). Windows is not supported.
 >
 > Requires a Goose build with the `acp` subcommand — verified on **1.50.0**, **1.57.0** and **1.64.0**.
@@ -610,4 +615,4 @@ The classic path still exists in the code: `ROSSII_ACP_MODE=classic` hands the t
 
 ## License
 
-MIT
+MIT. rossii is a personal project, provided as-is — the note at the top says what that means.
