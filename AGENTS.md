@@ -259,7 +259,7 @@ warns in the TUI and keeps the ACP default.
   that cannot be sent (`no active run to steer`, stale run id, `-32601` on an older goose) falls
   back to a one-slot `pendingPrompt` that `finishTurn` sends as a normal prompt.
   `ROSSII_ACP_STEER=0` disables the feature (Enter mid-turn restores the draft and says so;
-  anything but `0`/`1` warns, like the watchdogs). Plan and live traces: `plans/acp-steering.md`.
+  anything but `0`/`1` warns, like the watchdogs).
 - Tool-call blocks (`src/acp/tool-call-block.ts`, `ToolCallBlock`, modelled on `ThoughtBlock`):
   a `tool_call` opens a block whose chrome bar is `statusIcon · tool name · N chars · hint` (variant
   C — the command never shares that line). `rawInput` supplies the full command via `setDetail()`
@@ -314,8 +314,7 @@ warns in the TUI and keeps the ACP default.
   `chat-stream.ts`), so a hidden target is never toggled invisibly. Tests:
   `scripts/acp-tools-group-test.ts` and `scripts/acp-working-group-test.ts` (component,
   mouse, modes, nesting and stream grouping, `/work` `/tool` `/think` commands).
-- Session sets in chat mode (verified live on goose 1.50.0 and 1.57.0 via the probes described in
-  `plans/acp-mode-review5.md`):
+- Session sets in chat mode (verified live on goose 1.50.0 and 1.57.0):
   - builtins → `goose acp --with-builtin <names>` **and** `{type:"builtin",name}` entries in the
     typed list (goose dedupes by name)
   - `session/new._meta.enabledExtensions` (typed `GooseExtension[]`, built by

@@ -142,6 +142,6 @@ restore by diffing against a reference session if it happens).
 
 ## What this skill has already verified
 
-See `plans/sets-resume-verification.md`: new sessions with builtins / with stdio
+The checklist: new sessions with builtins / with stdio
 MCP, switching named sets on resume, `None`, `Default`, MCP re-add on resume, and
 the create-set wizard. Use it as a checklist template for the next TUI change.
