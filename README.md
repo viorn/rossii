@@ -542,6 +542,7 @@ rossii (Bun + pi-tui) ── stdio JSON-RPC 2.0 ──> goose acp
 | `src/acp/overlay.ts` | framed and searchable overlay components |
 | `src/acp/block-mode.ts` | `ROSSII_ACP_BLOCKS`: when the thinking and tool blocks are open |
 | `src/acp/turn-separator.ts` | the dashed rule (with the date/time) between two turns |
+| `src/acp/hint-editor.ts` | the composer input: the `Editor` with the turn's key hints in its top border |
 | `src/acp/user-message.ts` | the user-message block (`▌` gutter, bold, wrapped) |
 | `src/acp/thought.ts` | the collapsible thinking block (`/think`) |
 | `src/acp/tool-call-block.ts` | the collapsible tool call block (`/tool`) |

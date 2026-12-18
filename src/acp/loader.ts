@@ -2,28 +2,37 @@
  * loader.ts — the turn spinner line above the composer.
  *
  * The loader shows the phase of the running turn (`thinking…`, `answering…`,
- * `running shell…`, `waiting for permission…`) followed by the keyboard hints,
- * and `cancelling…` once the turn is being cancelled.
+ * `running shell…`, `waiting for permission…`), and `cancelling…` once the
+ * turn is being cancelled. The keyboard hints (`Enter — add to this turn ·
+ * Esc — cancel`) belong to the composer, so they go to the editor's border
+ * (`HintEditor.setHint`), not to this line.
  *
- * Functions: setLoader, setLoaderPhase, setLoaderCancelling, loaderMessage.
+ * Functions: setLoader, setLoaderPhase, setLoaderCancelling, loaderMessage,
+ * turnHint.
  */
 
 import type { ChatContext } from "./chat-context";
 
-/** Keyboard hints appended to the turn spinner. */
-function steerHint(ctx: ChatContext): string {
+/** Keyboard hints for the running turn, shown in the composer's border. */
+export function turnHint(ctx: ChatContext): string {
   if (!ctx.steeringEnabled) return "";
   if (!ctx.steerSupported) return "Esc — cancel";
   return "Enter — add to this turn · Esc — cancel";
 }
 
-/** Phase + hints, joined the same way the transcript parts are (` · `). */
-export function loaderMessage(ctx: ChatContext, phase: string): string {
-  return [phase, steerHint(ctx)].filter(Boolean).join(" · ");
+/** The phase text, joined the same way the transcript parts are (` · `). */
+export function loaderMessage(_ctx: ChatContext, phase: string): string {
+  return phase;
 }
 
 /** The phase text that owns the line while a cancel is in flight. */
 export const CANCELLING = "cancelling…";
+
+/** Push the hint into the composer border (no-op when the editor has none). */
+function setEditorHint(ctx: ChatContext, hint: string): void {
+  const editor = ctx.editor as unknown as { setHint?: (text: string) => void } | undefined;
+  editor?.setHint?.(hint);
+}
 
 /** Show a raw message (or hide the loader with `null`). */
 export function setLoader(ctx: ChatContext, message: string | null): void {
@@ -31,11 +40,13 @@ export function setLoader(ctx: ChatContext, message: string | null): void {
     ctx.loaderPhase = "";
     ctx.loader.stop();
     ctx.loader.setText("");
+    setEditorHint(ctx, "");
     ctx.tui.requestRender();
     return;
   }
   ctx.loader.setMessage(message);
   ctx.loader.start();
+  setEditorHint(ctx, message === CANCELLING ? "" : turnHint(ctx));
   ctx.tui.requestRender();
 }
 

@@ -160,10 +160,13 @@ warns in the TUI and keeps the ACP default.
   the model fetch, and the `/…` routing: what rossii does not implement goes to goose),
   `chat-extensions.ts` (the set's extension plan and its
   reconciliation), `chat-handlers.ts` (agent→client requests: permissions, fs),
-  `loader.ts` (the turn spinner line: phase + keyboard hints — `thinking…` for
+  `loader.ts` (the turn spinner line: just the phase — `thinking…` for
   thoughts, `running <tool>…` while a tool call is live, `answering…` on answer
   chunks, `waiting for permission…`, `cancelling…` owns the line once a cancel
-  is in flight; `setLoaderPhase` dedups and ignores an idle/cancelled turn)
+  is in flight; `setLoaderPhase` dedups and ignores an idle/cancelled turn) and
+  `hint-editor.ts` (`HintEditor extends Editor`: the keyboard hints `Enter — add to this
+  turn · Esc — cancel` live in the composer's top border, not on the spinner line, and
+  disappear while cancelling / when the turn ends)
 - Classic mode still lives in `src/launcher.ts`; shared launch preparation (worktree,
   env, secrets) is `prepareLaunch()`, used by both modes
 - Rendering: the chat owns the **alternate screen** — `TuiAltScreen` with an explicit

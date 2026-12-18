@@ -9,7 +9,6 @@
 import pc from "picocolors";
 import {
   Container,
-  Editor,
   Key,
   Loader,
   ProcessTerminal,
@@ -25,6 +24,7 @@ import {
 } from "@earendil-works/pi-tui";
 
 import { editorTheme } from "./chat-context";
+import { HintEditor } from "./hint-editor";
 import { buildCommandItems, createCommandCompleter } from "./command-complete";
 import { closeThought, closeToolBlocks, renderHeader, renderStatus } from "./chat-stream";
 import { showConfigMenu, showModelMenu } from "./chat-config";
@@ -78,7 +78,7 @@ export function setupUi(ctx: ChatContext): void {
   // 8 rows of completion: the chat's twelve names plus goose's (builtins,
   // recipes, skills) is around two dozen, and the editor scrolls the rest with
   // its "(1/24)" counter.
-  ctx.editor = new Editor(tui, editorTheme, { paddingX: 1, autocompleteMaxVisible: 8 });
+  ctx.editor = new HintEditor(tui, editorTheme, { paddingX: 1, autocompleteMaxVisible: 8 });
   // The `/…` menu. The list is read lazily — goose announces its own commands
   // after `session/new`, which is later than this line (./command-complete.ts).
   ctx.editor.setAutocompleteProvider(

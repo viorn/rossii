@@ -8,7 +8,8 @@
  */
 
 import assert from "node:assert/strict";
-import { Text } from "@earendil-works/pi-tui";
+import { Text, visibleWidth, type TUI } from "@earendil-works/pi-tui";
+import { HintEditor } from "../src/acp/hint-editor.ts";
 
 import {
   CANCELLING,
@@ -16,6 +17,7 @@ import {
   setLoader,
   setLoaderCancelling,
   setLoaderPhase,
+  turnHint,
 } from "../src/acp/loader.ts";
 import { handleSessionUpdate } from "../src/acp/chat-stream.ts";
 import type { ChatContext } from "../src/acp/chat-context.ts";
@@ -39,6 +41,7 @@ interface FakeLoader {
 function makeContext(opts: { steeringEnabled?: boolean; steerSupported?: boolean } = {}): {
   ctx: ChatContext;
   loader: FakeLoader;
+  editor: { hint: string };
 } {
   const loader: FakeLoader = {
     message: "",
@@ -50,11 +53,13 @@ function makeContext(opts: { steeringEnabled?: boolean; steerSupported?: boolean
     stop() { this.stops++; },
     setText(t) { this.text = t; },
   };
+  const editor = { hint: "", setHint(t: string) { this.hint = t; } };
   const ctx = {
     transcript: { addChild: () => {}, removeChild: () => {}, clear: () => {}, children: [] },
     statusLine: new Text(""),
     tui: { requestRender: () => {} },
     loader,
+    editor,
     steeringEnabled: opts.steeringEnabled ?? true,
     steerSupported: opts.steerSupported ?? true,
     busy: true,
@@ -91,7 +96,7 @@ function makeContext(opts: { steeringEnabled?: boolean; steerSupported?: boolean
     altScreen: false,
     turnsStarted: 0,
   } as unknown as ChatContext;
-  return { ctx, loader };
+  return { ctx, loader, editor };
 }
 
 function send(ctx: ChatContext, update: Record<string, unknown>): void {
@@ -100,21 +105,22 @@ function send(ctx: ChatContext, update: Record<string, unknown>): void {
 
 // ─── Message composition ────────────────────────────────────────────────────
 
-ok("loaderMessage joins the phase and the keyboard hint", () => {
+ok("loaderMessage is the phase; turnHint carries the keyboard hints", () => {
   const { ctx } = makeContext();
-  assert.equal(loaderMessage(ctx, "thinking…"), "thinking… · Enter — add to this turn · Esc — cancel");
+  assert.equal(loaderMessage(ctx, "thinking…"), "thinking…");
+  assert.equal(turnHint(ctx), "Enter — add to this turn · Esc — cancel");
 
   const noSteer = makeContext({ steerSupported: false }).ctx;
-  assert.equal(loaderMessage(noSteer, "thinking…"), "thinking… · Esc — cancel");
+  assert.equal(turnHint(noSteer), "Esc — cancel");
 
   const disabled = makeContext({ steeringEnabled: false }).ctx;
-  assert.equal(loaderMessage(disabled, "thinking…"), "thinking…");
+  assert.equal(turnHint(disabled), "");
 });
 
 // ─── setLoaderPhase guards ──────────────────────────────────────────────────
 
 ok("setLoaderPhase is ignored when idle, cancelling, or unchanged", () => {
-  const { ctx, loader } = makeContext();
+  const { ctx, loader, editor } = makeContext();
   ctx.busy = false;
   setLoaderPhase(ctx, "thinking…");
   assert.equal(loader.starts, 0, "idle turn: no spinner");
@@ -122,7 +128,8 @@ ok("setLoaderPhase is ignored when idle, cancelling, or unchanged", () => {
 
   ctx.busy = true;
   setLoaderPhase(ctx, "thinking…");
-  assert.equal(loader.message, "thinking… · Enter — add to this turn · Esc — cancel");
+  assert.equal(loader.message, "thinking…");
+  assert.equal(editor.hint, "Enter — add to this turn · Esc — cancel");
   assert.equal(loader.starts, 1);
 
   setLoaderPhase(ctx, "thinking…");
@@ -136,6 +143,7 @@ ok("setLoaderPhase is ignored when idle, cancelling, or unchanged", () => {
   setLoaderCancelling(ctx);
   assert.equal(loader.message, CANCELLING);
   assert.equal(ctx.loaderPhase, CANCELLING);
+  assert.equal(editor.hint, "", "cancelling hides the keyboard hints");
   setLoaderPhase(ctx, "answering…");
   assert.equal(loader.message, CANCELLING, "cancelling… owns the line until the turn ends");
 });
@@ -146,7 +154,7 @@ ok("the spinner follows thought → tool → thinking → answer", () => {
   const { ctx, loader } = makeContext();
 
   send(ctx, { sessionUpdate: "agent_thought_chunk", content: { type: "text", text: "hmm" } });
-  assert.match(loader.message, /^thinking… · /, loader.message);
+  assert.equal(loader.message, "thinking…");
 
   send(ctx, {
     sessionUpdate: "tool_call",
@@ -154,7 +162,7 @@ ok("the spinner follows thought → tool → thinking → answer", () => {
     title: "shell · printf hi",
     status: "in_progress",
   });
-  assert.match(loader.message, /^running shell… · /, loader.message);
+  assert.equal(loader.message, "running shell…");
 
   send(ctx, {
     sessionUpdate: "tool_call_update",
@@ -162,14 +170,14 @@ ok("the spinner follows thought → tool → thinking → answer", () => {
     title: "shell · printf hi",
     status: "completed",
   });
-  assert.match(loader.message, /^thinking… · /, loader.message);
+  assert.equal(loader.message, "thinking…");
 
   send(ctx, {
     sessionUpdate: "agent_message_chunk",
     messageId: "m1",
     content: { type: "text", text: "Done" },
   });
-  assert.match(loader.message, /^answering… · /, loader.message);
+  assert.equal(loader.message, "answering…");
 });
 
 ok("a whitespace-only answer chunk does not switch to answering…", () => {
@@ -180,16 +188,37 @@ ok("a whitespace-only answer chunk does not switch to answering…", () => {
     messageId: "m1",
     content: { type: "text", text: "\n\n" },
   });
-  assert.match(loader.message, /^thinking… · /, loader.message);
+  assert.equal(loader.message, "thinking…");
 });
 
 ok("setLoader(ctx, null) hides the loader and clears the phase", () => {
-  const { ctx, loader } = makeContext();
+  const { ctx, loader, editor } = makeContext();
   setLoaderPhase(ctx, "answering…");
   setLoader(ctx, null);
   assert.equal(loader.text, "");
   assert.equal(loader.stops, 1);
   assert.equal(ctx.loaderPhase, "");
+  assert.equal(editor.hint, "", "the hint leaves with the loader");
+});
+
+// ─── Composer border hint ───────────────────────────────────────────────────
+
+ok("the composer border carries the turn hint", () => {
+  const tui = { terminal: { rows: 24 }, requestRender: () => {} } as unknown as TUI;
+  const editor = new HintEditor(tui, { borderColor: (s: string) => s } as never, { paddingX: 1 });
+  const plain = (line: string): string => line.replace(/\x1b\[[0-9;]*m/g, "");
+
+  assert.equal(visibleWidth(editor.render(40)[0]!), 40);
+  editor.setHint("Enter — add to this turn · Esc — cancel");
+  const line = editor.render(60)[0]!;
+  assert.ok(plain(line).includes(" Enter — add to this turn · Esc — cancel "), line);
+  assert.equal(visibleWidth(line), 60, "the hint stays inside the border width");
+
+  const narrow = editor.render(10)[0]!;
+  assert.ok(!plain(narrow).includes("Enter"), "a narrow viewport keeps the plain border");
+
+  editor.setHint("");
+  assert.equal(plain(editor.render(60)[0]!), "─".repeat(60));
 });
 
 // ─── Runner ─────────────────────────────────────────────────────────────────
