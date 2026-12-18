@@ -151,6 +151,25 @@ const checks: Check[] = [
     assert.ok(styled[0]!.startsWith("<╭>"));
     assert.ok(styled[1]!.includes("body"), "body text must stay unstyled");
   }],
+
+  ["keyboard input reaches the child through the frame", () => {
+    // pi-tui keeps the overlay wrapper as the focus owner when something calls
+    // setFocus(editor) while the overlay is open; without delegation the box sat
+    // focused with no handleInput, so Esc (and every other key) was dropped.
+    const seen: string[] = [];
+    const child: Component = {
+      render: () => ["x"],
+      invalidate: () => {},
+      handleInput: (data: string) => seen.push(data),
+      capturesViewportInput: true,
+      wantsKeyRelease: true,
+    };
+    const box = new BorderBox(child, { title: "T" });
+    box.handleInput?.("\x1b");
+    assert.deepEqual(seen, ["\x1b"]);
+    assert.equal(box.capturesViewportInput, true);
+    assert.equal(box.wantsKeyRelease, true);
+  }],
 ];
 
 let failed = 0;

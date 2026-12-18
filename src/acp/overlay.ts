@@ -11,6 +11,7 @@
  * `scripts/acp-overlay-test.ts`.
  */
 
+import { logKey } from "./key-debug";
 import {
   Key,
   SelectList,
@@ -50,6 +51,28 @@ export class BorderBox implements Component {
 
   invalidate(): void {
     this.child.invalidate();
+  }
+
+  /**
+   * The overlay is registered with pi-tui as a `BorderBox`, not as the list
+   * inside it. If anything calls `setFocus(editor)` while the overlay is open
+   * (closing a permission prompt, restoring a draft, …), pi-tui "protects"
+   * the overlay by moving focus back to the registered component — this box.
+   * Without delegation that left the box focused, and since it had no
+   * `handleInput`, every key (Esc included) was dropped and the menu could
+   * only be dismissed by picking an item. Make the frame transparent to input.
+   */
+  handleInput(data: string): void {
+    logKey("borderbox", data);
+    this.child.handleInput?.(data);
+  }
+
+  get capturesViewportInput(): boolean {
+    return this.child.capturesViewportInput ?? false;
+  }
+
+  get wantsKeyRelease(): boolean {
+    return this.child.wantsKeyRelease ?? false;
   }
 
   render(width: number): string[] {
@@ -137,7 +160,14 @@ export class SearchableList implements Component {
   }
 
   handleInput(data: string): void {
+    logKey("searchable", data, { esc: matchesKey(data, Key.escape) });
     if (matchesKey(data, Key.escape)) {
+      this.onCancel?.();
+      return;
+    }
+    // Diagnostics / fallback: Ctrl+X cancels the menu like Esc, so "Esc does
+    // nothing" can be told apart from "the overlay cannot be closed at all".
+    if (matchesKey(data, Key.ctrl("x"))) {
       this.onCancel?.();
       return;
     }

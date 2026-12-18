@@ -18,6 +18,8 @@ import {
   TuiAltScreen,
   TuiMainScreen,
   VStack,
+  isKeyRelease,
+  isKittyProtocolActive,
   isViewportTUI,
   matchesKey,
   type TUI,
@@ -31,6 +33,7 @@ import { showConfigMenu, showModelMenu } from "./chat-config";
 import { currentTimeouts, timeoutWarnings } from "./timeout-state";
 import { planIdleAction } from "./timeouts";
 import { abandonPendingSteers, promptInEditor } from "./chat-io";
+import { keyDebugEnabled, keyDebugLogPath, logKey } from "./key-debug";
 import { setLoader, setLoaderCancelling } from "./loader";
 import { cancelAllPermissions } from "./chat-handlers";
 import type { ChatContext } from "./chat-context";
@@ -123,12 +126,25 @@ export function setupUi(ctx: ChatContext): void {
 /** Take the terminal, paint the header, and print the startup hints. */
 export function startChat(ctx: ChatContext): void {
   ctx.tui.start();
+  // Key debug: log the bytes as they arrive from the tty, before pi-tui's
+  // StdinBuffer/input dispatcher can drop or reinterpret them.
+  if (keyDebugEnabled()) {
+    process.stdin.on("data", (chunk: string | Buffer) => logKey("stdin", chunk.toString()));
+    logKey("session", "", {
+      kitty: isKittyProtocolActive(),
+      term: process.env.TERM,
+      terminal: process.env.TERMINAL,
+      konsole: process.env.KONSOLE_VERSION,
+      altScreen: ctx.altScreen,
+    });
+  }
   ctx.tui.setFocus(ctx.editor);
   renderHeader(ctx);
   renderStatus(ctx);
   const settingWarnings = [
     ...timeoutWarnings(currentTimeouts(ctx)),
     ...(ctx.blockModeInvalid ? [ctx.blockModeInvalid] : []),
+    ...(keyDebugEnabled() ? [`Key debug: raw input is logged to ${keyDebugLogPath()}`] : []),
   ];
   for (const warning of [...settingWarnings, ...(ctx.steeringWarning ? [ctx.steeringWarning] : [])]) {
     ctx.transcript.addChild(new Text(pc.yellow(`⚠ ${warning}`), 1, 0));
@@ -149,6 +165,19 @@ export function startChat(ctx: ChatContext): void {
 /** Every key the chat owns: quick menus, Ctrl+C, and the armed Esc exit. */
 export function attachInputListener(ctx: ChatContext): void {
   ctx.tui.addInputListener((data: string): { consume?: boolean } | undefined => {
+    logKey("listener", data, {
+      release: isKeyRelease(data),
+      overlay: ctx.tui.hasOverlay(),
+      permission: ctx.activePermission !== null,
+      busy: ctx.busy,
+      esc: matchesKey(data, Key.escape),
+    });
+    // Kitty-protocol terminals (kitty, ghostty, …) report key *releases* too,
+    // and pi-tui only filters them when dispatching to the focused component —
+    // input listeners see them. A release used to be handled as a fresh press:
+    // closing a menu with Esc let its release cancel the running turn (or exit
+    // the chat), and a Ctrl+C release could shut the chat down.
+    if (isKeyRelease(data)) return undefined;
     // A permission prompt owns the keyboard entirely: Esc/Ctrl+C reject the tool
     // call. Without this, Esc exited the whole chat while the prompt was open.
     if (ctx.activePermission) return undefined;
