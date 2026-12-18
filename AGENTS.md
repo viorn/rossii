@@ -596,3 +596,5 @@ difference (bun 1.4.0 → 83.4 MB vs 1.4.4 → 105 MB).
 
 - **Esc** at any prompt: go back one step
 - **Ctrl+C**: exit entirely
+
+- Git commit messages and MR/PR descriptions must be written in English
