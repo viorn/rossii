@@ -21,6 +21,7 @@ use rossii::acp::{AcpClient, AcpClientOptions};
 use rossii::cli::startup_mode_from_args;
 use rossii::tui::app::{AppAction, ChatApp};
 use rossii::tui::editor::{external_editor_command, run_external_editor};
+use rossii::tui::input::coalesce_burst;
 use rossii::tui::session::ChatSession;
 use rossii::tui::selection::osc52_copy_sequence;
 use rossii::tui::widget::{MouseOutcome, handle_mouse, render_app};
@@ -103,6 +104,12 @@ fn copy_to_clipboard(text: &str) {
     let _ = stdout.flush();
 }
 
+/// How long the reader waits for the next already-arriving event before it
+/// decides a key burst is over. Same-chunk events are available instantly;
+/// the small window also covers a paste split across tty reads (>1024 bytes)
+/// without merging human key presses (auto-repeat is ~30 ms).
+const BURST_GAP: Duration = Duration::from_millis(2);
+
 struct EventReader {
     stop: Arc<AtomicBool>,
     handle: Option<std::thread::JoinHandle<()>>,
@@ -117,8 +124,21 @@ impl EventReader {
                 match event::poll(Duration::from_millis(100)) {
                     Ok(true) => match event::read() {
                         Ok(event) => {
-                            if tx.send(event).is_err() {
-                                break;
+                            // Fold an unbracketed paste (keys all landing at
+                            // once) into a single Event::Paste so a raw \r or
+                            // a leading `/` inside it cannot submit or open
+                            // the completion menu.
+                            let events = coalesce_burst(event, || {
+                                if matches!(event::poll(BURST_GAP), Ok(true)) {
+                                    event::read().ok()
+                                } else {
+                                    None
+                                }
+                            });
+                            for event in events {
+                                if tx.send(event).is_err() {
+                                    return;
+                                }
                             }
                         }
                         Err(_) => break,

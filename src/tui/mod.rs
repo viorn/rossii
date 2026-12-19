@@ -3,6 +3,7 @@
 pub mod app;
 pub mod composer;
 pub mod editor;
+pub mod input;
 pub mod markdown;
 pub mod render;
 pub mod selection;
