@@ -29,9 +29,15 @@ pub struct ApiModelInfo {
 }
 
 /// `<base_url>/models` when the base already ends in `/v1`, else
-/// `<base_url>/v1/models` (same rule as the TS port).
+/// `<base_url>/v1/models` (same rule as the TS port). Providers whose
+/// `base_url` points straight at the chat-completions endpoint (RouterAI-style)
+/// get that suffix stripped first, so the model list resolves at the API root.
 pub fn models_url(base_url: &str) -> String {
     let base = base_url.trim_end_matches('/');
+    let base = base
+        .strip_suffix("/chat/completions")
+        .or_else(|| base.strip_suffix("/completions"))
+        .unwrap_or(base);
     if base.ends_with("/v1") {
         format!("{base}/models")
     } else {

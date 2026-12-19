@@ -92,6 +92,22 @@ fn models_url_appends_v1_only_when_missing() {
 }
 
 #[test]
+fn models_url_strips_chat_completions_suffix() {
+    assert_eq!(
+        models_url("https://routerai.ru/api/v1/chat/completions"),
+        "https://routerai.ru/api/v1/models"
+    );
+    assert_eq!(
+        models_url("https://routerai.ru/api/v1/chat/completions/"),
+        "https://routerai.ru/api/v1/models"
+    );
+    assert_eq!(
+        models_url("https://api.example.com/v1/completions"),
+        "https://api.example.com/v1/models"
+    );
+}
+
+#[test]
 fn response_parsing_extracts_limits_and_vision() {
     let body = r#"{
         "data": [
