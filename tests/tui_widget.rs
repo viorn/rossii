@@ -643,6 +643,116 @@ fn modal_overlay_does_not_shift_history_and_clears_on_esc() {
 }
 
 #[test]
+fn transcript_selection_highlight_does_not_bleed_onto_a_modal() {
+    use crossterm::event::{MouseButton, MouseEvent, MouseEventKind, KeyModifiers as MouseModifiers};
+    use ratatui::layout::Rect;
+    use rossii::tui::app::{ChoiceItem, ChoiceMenu};
+    use rossii::tui::widget::handle_mouse;
+
+    let mut app = ChatApp::new(BlockMode::Closed);
+    app.set_provider_model("p", "m");
+    for i in 0..20 {
+        app.transcript_mut()
+            .handle_session_update(&json!({"update": {
+                "sessionUpdate": "user_message_chunk",
+                "messageId": format!("u{i}"),
+                "content": {"type": "text", "text": format!("question {i}")}
+            }}));
+        app.transcript_mut().close_user();
+    }
+    // Coloured markdown at the bottom of the transcript: its fg colours and
+    // modifiers must not survive on the modal rows painted over it.
+    app.transcript_mut()
+        .handle_session_update(&json!({"update": {
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "m1",
+            "content": {"type": "text", "text": "# Heading\n\n- **bold** item\n\n[link](https://example.com)\n\nplain"}
+        }}));
+
+    let area = Rect::new(0, 0, 60, 16);
+    // Select from a row near the top of the transcript down to its bottom row,
+    // i.e. across the rows the modal will later overlay.
+    let mouse = |kind, column, row| MouseEvent {
+        kind,
+        column,
+        row,
+        modifiers: MouseModifiers::NONE,
+    };
+    handle_mouse(&mut app, area, mouse(MouseEventKind::Down(MouseButton::Left), 2, 2));
+    handle_mouse(&mut app, area, mouse(MouseEventKind::Drag(MouseButton::Left), 20, 11));
+    handle_mouse(&mut app, area, mouse(MouseEventKind::Up(MouseButton::Left), 20, 11));
+    assert!(app.selection().has_range(), "selection is active");
+
+    let draw = |app: &ChatApp| {
+        let backend = TestBackend::new(60, 16);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                let area = frame.area();
+                render_app(frame, area, app);
+            })
+            .unwrap();
+        terminal.backend().buffer().clone()
+    };
+
+    // Transcript bottom is rows 1..=11; the 7-row modal covers 5..=11.
+    let modal_top = 5u16;
+    let modal_rows = 7u16;
+    let before = draw(&app);
+    let colored_under_modal_before = (modal_top..modal_top + modal_rows).any(|y| {
+        (0..60u16).any(|x| {
+            before[(x, y)].style().fg != Some(ratatui::style::Color::Reset)
+        })
+    });
+    assert!(
+        colored_under_modal_before,
+        "markdown colours are present under the future modal"
+    );
+
+    let items: Vec<ChoiceItem> = (0..4)
+        .map(|index| ChoiceItem {
+            value: format!("m{index}"),
+            label: format!("Model {index}"),
+            description: None,
+        })
+        .collect();
+    app.set_choice_menu(Some(ChoiceMenu::new("Select Model", items)));
+
+    let buffer = draw(&app);
+    let row_text = |y: u16| {
+        (0..60)
+            .map(|x| buffer[(x, y)].symbol().to_string())
+            .collect::<String>()
+    };
+    let title_row = (0..16)
+        .find(|&y| row_text(y).contains("Select Model"))
+        .expect("modal rendered");
+    assert_eq!(title_row, modal_top + 1, "rule above the modal title");
+    assert!(
+        row_text(modal_top).starts_with('─'),
+        "the overlay rule sits on top of the modal"
+    );
+    for y in modal_top..modal_top + modal_rows {
+        for x in 0..60 {
+            let style = buffer[(x, y)].style();
+            assert_eq!(
+                style.fg,
+                Some(ratatui::style::Color::Reset),
+                "modal cell ({x}, {y}) keeps the transcript fg colour"
+            );
+            assert!(
+                style.add_modifier.is_empty(),
+                "modal cell ({x}, {y}) keeps transcript modifiers: {:?}",
+                style.add_modifier
+            );
+        }
+    }
+    let transcript_above = (0..modal_top)
+        .any(|y| (0..60).any(|x| !buffer[(x, y as u16)].style().add_modifier.is_empty()));
+    assert!(transcript_above, "the selection is still highlighted on history above the modal");
+}
+
+#[test]
 fn empty_composer_shows_the_turn_hint_as_placeholder() {
     let mut app = ChatApp::new(BlockMode::Closed);
     app.set_provider_model("p", "m");

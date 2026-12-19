@@ -461,10 +461,14 @@ fn clear_rect(frame: &mut Frame, area: Rect) {
         return;
     }
     let blank = " ".repeat(area.width as usize);
+    // `Style::default()` leaves existing cell modifiers/fg untouched (e.g.
+    // markdown colours and REVERSED from a transcript selection), so a reset
+    // style is required to wipe the cells under the overlay.
+    let style = Style::reset();
     for y in area.y..area.y + area.height {
         frame
             .buffer_mut()
-            .set_string(area.x, y, &blank, Style::default());
+            .set_string(area.x, y, &blank, style);
     }
 }
 
