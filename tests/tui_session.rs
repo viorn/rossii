@@ -39,6 +39,7 @@ config_options = [
     {"id": "provider", "name": "Provider", "currentValue": "openai", "options": [
         {"value": "openai", "name": "OpenAI"},
         {"value": "anthropic", "name": "Anthropic"},
+        {"value": "nomodel", "name": "No Model"},
     ]},
     {"id": "model", "name": "Model", "currentValue": "gpt-5", "options": [
         {"value": "gpt-5", "name": "GPT-5"},
@@ -87,6 +88,8 @@ for line in sys.stdin:
             "sessionId": sid,
             "configOptions": config_options,
         }})
+    elif method == "_goose/unstable/session/conversation/truncate":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
     elif method == "_goose/unstable/session/rename":
         send({"jsonrpc": "2.0", "id": msg["id"], "result": {}})
     elif method == "_goose/unstable/session/system-prompt/set":
@@ -101,6 +104,11 @@ for line in sys.stdin:
         for option in config_options:
             if option["id"] == cid:
                 option["currentValue"] = val
+        if cid == "provider" and val == "nomodel":
+            for option in config_options:
+                if option["id"] == "model":
+                    option["options"] = []
+                    option["currentValue"] = ""
         send({"jsonrpc": "2.0", "id": msg["id"], "result": {"configOptions": config_options}})
     elif method == "session/prompt":
         text = text_of(msg)
@@ -576,14 +584,14 @@ async fn model_provider_and_effort_commands_change_session_config() {
 
     session.submit("/provider anthropic").await;
     assert!(
-        app.lock().unwrap().status_text().contains("anthropic/gpt-6"),
+        app.lock().unwrap().status_text().contains("anthropic/gpt-5"),
         "{}",
         app.lock().unwrap().status_text()
     );
     assert!(
         notice_texts(&app)
             .iter()
-            .any(|text| text == "⚙ Provider changed to anthropic, model: gpt-6"),
+            .any(|text| text == "⚙ Provider changed to anthropic, model: gpt-5"),
         "{:?}",
         notice_texts(&app)
     );
@@ -613,7 +621,7 @@ async fn model_provider_and_effort_commands_change_session_config() {
         vec![
             ("model".into(), "gpt-6".into()),
             ("provider".into(), "anthropic".into()),
-            ("model".into(), "gpt-6".into()),
+            ("model".into(), "gpt-5".into()),
             ("thinking_effort".into(), "high".into()),
         ]
     );
@@ -634,6 +642,83 @@ async fn model_provider_and_effort_commands_change_session_config() {
         .expect("menu submit returns")
         .unwrap();
     assert!(!read_log(&log).iter().any(|m| m["method"] == "session/prompt"));
+
+    client.stop(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn provider_change_without_models_opens_model_picker() {
+    let (_dir, path, log) = spawn_agent();
+    let projects = tempfile::tempdir().unwrap();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = Arc::new(
+        ChatSession::new(client.clone(), app.clone())
+            .with_projects_dir(projects.path().to_path_buf()),
+    );
+    session.connect("/tmp/work").await.unwrap();
+
+    session.submit("/model gpt-6").await;
+    let submitter = tokio::spawn({
+        let session = Arc::clone(&session);
+        async move { session.submit("/provider nomodel").await }
+    });
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    {
+        let a = app.lock().unwrap();
+        let menu = a.choice_menu().unwrap();
+        assert_eq!(menu.title(), "Select Model");
+        let items = menu.matching();
+        assert!(items.iter().any(|item| item.value == "!fetch"));
+        assert!(items.iter().any(|item| item.value == "cancel"));
+    }
+    assert_eq!(app.lock().unwrap().provider(), "nomodel");
+    assert!(
+        notice_texts(&app)
+            .iter()
+            .any(|text| text == "⚙ Provider changed to nomodel"),
+        "{:?}",
+        notice_texts(&app)
+    );
+
+    session.answer_choice(None);
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("picker closes on Esc")
+        .unwrap();
+    assert_eq!(app.lock().unwrap().provider(), "nomodel");
+    assert!(
+        !notice_texts(&app)
+            .iter()
+            .any(|text| text.contains("model: gpt-6")),
+        "{:?}",
+        notice_texts(&app)
+    );
+    assert_eq!(app.lock().unwrap().model(), "");
+    assert!(
+        app.lock().unwrap().status_text().starts_with("nomodel/"),
+        "{}",
+        app.lock().unwrap().status_text()
+    );
+
+    let logged = read_log(&log);
+    let sets: Vec<(String, String)> = logged
+        .iter()
+        .filter(|m| m["method"] == "session/set_config_option")
+        .map(|m| {
+            (
+                m["params"]["configId"].as_str().unwrap().to_string(),
+                m["params"]["value"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        sets,
+        vec![
+            ("model".into(), "gpt-6".into()),
+            ("provider".into(), "nomodel".into()),
+        ]
+    );
 
     client.stop(Duration::from_millis(200)).await;
 }
@@ -1528,6 +1613,7 @@ fn create_sessions_db(path: &std::path::Path, cwd: &str) {
             created_at TEXT, updated_at TEXT);
          CREATE TABLE messages (
             id INTEGER PRIMARY KEY, session_id TEXT, metadata_json TEXT,
+            role TEXT, content_json TEXT,
             created_timestamp INTEGER);",
     )
     .unwrap();
@@ -1650,6 +1736,7 @@ fn create_empty_sessions_db(path: &std::path::Path) {
             created_at TEXT, updated_at TEXT);
          CREATE TABLE messages (
             id INTEGER PRIMARY KEY, session_id TEXT, metadata_json TEXT,
+            role TEXT, content_json TEXT,
             created_timestamp INTEGER);",
     )
     .unwrap();
@@ -1768,10 +1855,16 @@ async fn startup_pick_lists_project_sessions_and_loads_the_choice() {
         assert_eq!(menu.title(), "Select Session");
         let items = menu.matching();
         let values: Vec<&str> = items.iter().map(|item| item.value.as_str()).collect();
+        assert_eq!(values.first(), Some(&"new"), "New is the first entry: {values:?}");
         assert!(values.contains(&"s-old"), "project session listed: {values:?}");
         assert!(!values.contains(&"s-other"), "other project hidden: {values:?}");
-        assert!(values.contains(&"new"), "new session offered: {values:?}");
-        assert!(values.contains(&"cancel"), "cancel offered: {values:?}");
+        let delete_pos = values
+            .iter()
+            .position(|value| *value == "!delete")
+            .expect("delete entry offered");
+        let session_pos = values.iter().position(|value| *value == "s-old").unwrap();
+        assert!(delete_pos > session_pos, "delete comes after the sessions: {values:?}");
+        assert_eq!(values.last(), Some(&"cancel"), "cancel stays last: {values:?}");
     }
     session.answer_choice(Some("s-old".into()));
     let id = tokio::time::timeout(Duration::from_secs(3), connector)
@@ -1833,6 +1926,205 @@ async fn startup_pick_new_creates_a_new_session() {
     let logged = read_log(&log);
     assert!(logged.iter().any(|m| m["method"] == "session/new"));
     assert!(!logged.iter().any(|m| m["method"] == "session/load"));
+
+    client.stop(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn startup_edit_rolls_back_to_the_picked_user_message() {
+    let work = tempfile::tempdir().unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let db = db_dir.path().join("sessions.db");
+    let cwd = work.path().to_string_lossy().into_owned();
+    create_sessions_db(&db, &cwd);
+    let text = |value: &str| serde_json::json!([{"type": "text", "text": value}]).to_string();
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    conn.execute(
+        "INSERT INTO messages (session_id, role, content_json, created_timestamp, metadata_json) VALUES ('s-old', 'user', ?1, 1767261540, NULL)",
+        rusqlite::params![text("first question")],
+    )
+    .unwrap();
+    // Hidden turn context and tool results are not offered for rollback.
+    conn.execute(
+        "INSERT INTO messages (session_id, role, content_json, created_timestamp, metadata_json) VALUES ('s-old', 'user', ?1, 1767261550, '{\"userVisible\":false}')",
+        rusqlite::params![text("<turn-context>")],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO messages (session_id, role, content_json, created_timestamp, metadata_json) VALUES ('s-old', 'user', ?1, 1767261560, '{\"userVisible\":true}')",
+        rusqlite::params![serde_json::json!([{"type": "toolResponse", "id": "c1", "toolResult": {}}]).to_string()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO messages (session_id, role, content_json, created_timestamp, metadata_json) VALUES ('s-old', 'user', ?1, 1767261570, NULL)",
+        rusqlite::params![text("second\nquestion")],
+    )
+    .unwrap();
+    drop(conn);
+
+    let (_dir, path, log) = spawn_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = Arc::new(
+        ChatSession::new(client.clone(), app.clone()).with_sessions_db(db.clone()),
+    );
+    let connector = tokio::spawn({
+        let session = session.clone();
+        let cwd = cwd.clone();
+        async move { session.connect_with_mode(&cwd, StartupMode::Edit).await }
+    });
+
+    let has_menu = |app: &Arc<Mutex<ChatApp>>, title: &str| {
+        let app = app.clone();
+        let title = title.to_string();
+        async move {
+            wait_for(|| {
+                app.lock()
+                    .unwrap()
+                    .choice_menu()
+                    .is_some_and(|menu| menu.title() == title)
+            })
+            .await
+        }
+    };
+
+    has_menu(&app, "Edit Session — pick one to roll back").await;
+    {
+        let a = app.lock().unwrap();
+        let items: Vec<_> = a.choice_menu().unwrap().matching();
+        let values: Vec<&str> = items.iter().map(|item| item.value.as_str()).collect();
+        assert!(values.contains(&"s-old"), "project session listed: {values:?}");
+        assert!(!values.contains(&"s-other"), "other project hidden: {values:?}");
+        assert!(values.contains(&"cancel"), "cancel offered: {values:?}");
+    }
+    session.answer_choice(Some("s-old".into()));
+
+    has_menu(&app, "Select Message to Roll Back To").await;
+    {
+        let a = app.lock().unwrap();
+        let items: Vec<_> = a.choice_menu().unwrap().matching();
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert_eq!(labels, vec!["first question", "second question"]);
+    }
+    session.answer_choice(Some("1".into()));
+
+    let id = tokio::time::timeout(Duration::from_secs(3), connector)
+        .await
+        .expect("rollback closes")
+        .unwrap()
+        .unwrap();
+    assert_eq!(id, "s-old");
+    assert_eq!(session.session_id().as_deref(), Some("s-old"));
+    assert!(
+        has_notice(&app, "Rolled back to before: second question"),
+        "{:?}",
+        notice_texts(&app)
+    );
+    let logged = read_log(&log);
+    let truncate = logged
+        .iter()
+        .find(|m| m["method"] == "_goose/unstable/session/conversation/truncate")
+        .expect("truncate request sent");
+    assert_eq!(truncate["params"]["sessionId"], "s-old");
+    assert_eq!(truncate["params"]["truncateFrom"], 1767261570i64);
+    assert!(
+        logged
+            .iter()
+            .any(|m| m["method"] == "session/load" && m["params"]["sessionId"] == "s-old"),
+        "the rolled-back session is loaded afterwards: {logged:?}"
+    );
+    assert!(!logged.iter().any(|m| m["method"] == "session/new"));
+
+    client.stop(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn startup_pick_delete_removes_the_chosen_session_and_reopens_the_picker() {
+    let work = tempfile::tempdir().unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let db = db_dir.path().join("sessions.db");
+    let cwd = work.path().to_string_lossy().into_owned();
+    create_sessions_db(&db, &cwd);
+
+    let (_dir, path, log) = spawn_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = Arc::new(
+        ChatSession::new(client.clone(), app.clone()).with_sessions_db(db.clone()),
+    );
+    let connector = tokio::spawn({
+        let session = session.clone();
+        let cwd = cwd.clone();
+        async move { session.connect_with_mode(&cwd, StartupMode::PickSession).await }
+    });
+
+    wait_for(|| {
+        app.lock()
+            .unwrap()
+            .choice_menu()
+            .is_some_and(|menu| menu.title() == "Select Session")
+    })
+    .await;
+    session.answer_choice(Some("!delete".into()));
+
+    wait_for(|| {
+        app.lock()
+            .unwrap()
+            .choice_menu()
+            .is_some_and(|menu| menu.title() == "Delete sessions:")
+    })
+    .await;
+    {
+        let a = app.lock().unwrap();
+        let values: Vec<String> = a
+            .choice_menu()
+            .unwrap()
+            .matching()
+            .iter()
+            .map(|item| item.value.clone())
+            .collect();
+        assert_eq!(values, vec!["select", "empty", "all", "back"]);
+    }
+    session.answer_choice(Some("select".into()));
+
+    wait_for(|| {
+        app.lock().unwrap().choice_menu().is_some_and(|menu| {
+            menu.is_multi() && menu.title().starts_with("Select sessions to delete")
+        })
+    })
+    .await;
+    session.answer_choice(Some("s-old".into()));
+
+    // s-old was the only session of this project, so the reopened picker finds
+    // nothing and falls back to a new session.
+    let id = tokio::time::timeout(Duration::from_secs(3), connector)
+        .await
+        .expect("picker reopens and resolves")
+        .unwrap()
+        .unwrap();
+    assert_eq!(id, "s1");
+    assert!(
+        has_notice(&app, "Done: 1 deleted"),
+        "{:?}",
+        notice_texts(&app)
+    );
+    let conn = rusqlite::Connection::open(&db).unwrap();
+    let remaining: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM sessions WHERE id = 's-old'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(remaining, 0, "session row deleted from goose's DB");
+    let logged = read_log(&log);
+    assert!(
+        !logged
+            .iter()
+            .any(|m| m["method"] == "session/load" && m["params"]["sessionId"] == "s-old"),
+        "the deleted session is never loaded: {logged:?}"
+    );
+    assert!(logged.iter().any(|m| m["method"] == "session/new"));
 
     client.stop(Duration::from_millis(200)).await;
 }
@@ -2211,6 +2503,163 @@ async fn set_menu_lists_sets_history_order_and_current_marker() {
         .find(|m| m["method"] == "_goose/unstable/session/system-prompt/set")
         .unwrap();
     assert_eq!(prompt["params"]["text"], json!(""));
+
+    client.stop(Duration::from_millis(200)).await;
+}
+
+fn spawn_models_server(body: &str) -> String {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let body = body.to_string();
+    std::thread::spawn(move || {
+        let Ok((mut stream, _)) = listener.accept() else {
+            return;
+        };
+        let mut request = Vec::new();
+        let mut buffer = [0u8; 1024];
+        loop {
+            let Ok(read) = stream.read(&mut buffer) else {
+                break;
+            };
+            if read == 0 {
+                break;
+            }
+            request.extend_from_slice(&buffer[..read]);
+            if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                break;
+            }
+        }
+        let response = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        );
+        let _ = stream.write_all(response.as_bytes());
+    });
+    format!("http://{addr}/v1")
+}
+
+#[tokio::test]
+async fn fetch_models_lists_provider_models_and_adds_picked_to_custom_provider_json() {
+    let work = tempfile::tempdir().unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let goose_dir = tempfile::tempdir().unwrap();
+    let goose_config = goose_dir.path().join("config.yaml");
+    let custom_dir = goose_dir.path().join("custom_providers");
+    std::fs::create_dir_all(&custom_dir).unwrap();
+
+    let base_url = spawn_models_server(
+        r#"{"data": [
+            {"id": "local/other"},
+            {"id": "local/new-model", "context_limit": 32768, "supports_vision": true}
+        ]}"#,
+    );
+    std::fs::write(
+        &goose_config,
+        "providers:\n  custom_localai:\n    enabled: true\n    model: old-model\n",
+    )
+    .unwrap();
+    std::fs::write(
+        custom_dir.join("custom_localai.json"),
+        serde_json::to_string_pretty(&json!({
+            "name": "custom_localai",
+            "engine": "openai",
+            "base_url": base_url,
+            "api_key_env": "",
+            "models": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+
+    let (_dir, path, log) = spawn_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let cwd = work.path().to_string_lossy().into_owned();
+    let session = Arc::new(
+        ChatSession::new(client.clone(), app.clone())
+            .with_projects_dir(projects.path().to_path_buf())
+            .with_goose_config_path(goose_config.clone()),
+    );
+    session.connect(&cwd).await.unwrap();
+
+    session.submit("/provider custom_localai").await;
+    assert_eq!(app.lock().unwrap().provider(), "custom_localai");
+
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("/fetch").await }
+    });
+    wait_for(|| {
+        app.lock()
+            .unwrap()
+            .choice_menu()
+            .map(|menu| menu.title() == "Models from custom_localai")
+            .unwrap_or(false)
+    })
+    .await;
+    {
+        let a = app.lock().unwrap();
+        let menu = a.choice_menu().unwrap();
+        let items = menu.matching();
+        let picked = items
+            .iter()
+            .find(|item| item.value == "local/new-model")
+            .expect("fetched model in menu");
+        assert_eq!(
+            picked.description.as_deref(),
+            Some("context: 32 768 · vision")
+        );
+        let other = items
+            .iter()
+            .find(|item| item.value == "local/other")
+            .expect("second fetched model in menu");
+        assert_eq!(other.description.as_deref(), Some("context: 128k default"));
+        // Like the bun main branch, the fetched list has no Cancel entry;
+        // Esc closes the chooser.
+        assert!(!items.iter().any(|item| item.value == "cancel"));
+    }
+    let notices = notice_texts(&app);
+    assert!(
+        notices
+            .iter()
+            .any(|text| text.contains("🔄 Fetching models from http://127.0.0.1")),
+        "{notices:?}"
+    );
+    assert!(
+        notices
+            .iter()
+            .any(|text| text.contains("Found 2 model(s) at custom_localai.")),
+        "{notices:?}"
+    );
+    session.answer_choice(Some("local/new-model".into()));
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("fetch menu selection applies")
+        .unwrap();
+
+    let notices = notice_texts(&app);
+    assert!(
+        notices
+            .iter()
+            .any(|text| text.contains("⚙ Model changed to local/new-model")),
+        "{notices:?}"
+    );
+    assert!(
+        notices.iter().any(|text| text.contains(
+            "⚙ Added \"local/new-model\" to custom_localai (context_limit: 32 768, supports_vision: true)"
+        )),
+        "{notices:?}"
+    );
+    assert_eq!(app.lock().unwrap().model(), "local/new-model");
+
+    let stored: Value = serde_json::from_str(
+        &std::fs::read_to_string(custom_dir.join("custom_localai.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stored["models"][0]["name"], json!("local/new-model"));
+    assert_eq!(stored["models"][0]["context_limit"], json!(32_768));
+    assert_eq!(stored["models"][0]["supports_vision"], json!(true));
 
     client.stop(Duration::from_millis(200)).await;
 }

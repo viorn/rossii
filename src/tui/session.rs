@@ -15,9 +15,14 @@ use crate::acp::chat_extensions::{
     ExtensionPlan, apply_system_prompt, plan_for_set, reconcile_session_extensions,
     verify_session_extensions,
 };
-use crate::acp::custom::{rename_session, steer_session};
+use crate::acp::custom::{rename_session, steer_session, truncate_session_conversation};
 use crate::acp::extensions::McpServer;
 use crate::goose_extensions::list_goose_extensions;
+use crate::models::{ApiModelInfo, fetch_models};
+use crate::provider_config::{
+    ProviderInfo, add_model_to_custom_provider_json, current_provider_config,
+    get_custom_provider_models, is_model_in_custom_provider_json,
+};
 use crate::rossii_config::{
     DEFAULT_PROFILE_SENTINEL, SessionSet, get_session_set, list_session_sets, resolve_config_dir,
 };
@@ -47,11 +52,11 @@ use crate::project::{
     write_project_meta,
 };
 use crate::sessions::{
-    GooseSession, list_sessions, list_sessions_from_db, project_session_dirs,
-    working_dir_matches,
+    GooseSession, default_sessions_db_path, delete_session_by_id, list_sessions,
+    list_sessions_from_db, list_user_messages, project_session_dirs, working_dir_matches,
 };
 use crate::tui::app::{ChatApp, ChoiceItem, ChoiceMenu};
-use crate::util::{ProcessEnv, env_value};
+use crate::util::{ProcessEnv, env_value, format_number};
 
 const CHAT_COMMANDS_LINE: &str = "The chat: /config /model /provider /set /session /rename /fork /think /tool /work /timeout /edit /fetch /help";
 
@@ -69,6 +74,31 @@ fn to_menu_set_value(key: &str) -> &str {
 
 fn lock_app(app: &Mutex<ChatApp>) -> MutexGuard<'_, ChatApp> {
     app.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// One-line preview of a user message for the rollback picker.
+fn message_preview(text: &str) -> String {
+    let line: String = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if line.chars().count() > 72 {
+        format!("{}…", line.chars().take(72).collect::<String>())
+    } else {
+        line
+    }
+}
+
+/// `created_timestamp` (seconds, or milliseconds in some goose builds) as a
+/// local `YYYY-MM-DD HH:MM` label.
+fn format_message_time(timestamp: i64) -> String {
+    use chrono::{Local, TimeZone};
+    let seconds = if timestamp > 10_000_000_000 {
+        timestamp / 1000
+    } else {
+        timestamp
+    };
+    match Local.timestamp_opt(seconds, 0).single() {
+        Some(time) => time.format("%Y-%m-%d %H:%M").to_string(),
+        None => String::new(),
+    }
 }
 
 struct PendingPermission {
@@ -225,6 +255,18 @@ fn config_option<'a>(options: &'a [Value], id: &str) -> Option<&'a Value> {
     options
         .iter()
         .find(|option| option.get("id").and_then(Value::as_str) == Some(id))
+}
+
+/// First `value` in the `model` config option's `options` list (what a fresh
+/// provider switch should select), if goose reported any.
+fn first_model_option_value(options: &[Value]) -> Option<String> {
+    config_option(options, "model")?
+        .get("options")?
+        .as_array()?
+        .first()?
+        .get("value")?
+        .as_str()
+        .map(str::to_string)
 }
 
 fn option_choices(option: &Value) -> Vec<ChoiceItem> {
@@ -431,7 +473,25 @@ impl ChatSession {
     /// Show a searchable chooser menu and wait for the picked value
     /// (`None` = cancelled).
     pub async fn choose(&self, title: &str, items: Vec<ChoiceItem>) -> Option<String> {
-        if items.is_empty() {
+        self.choose_menu(ChoiceMenu::new(title, items)).await
+    }
+
+    /// Multi-select chooser: Space toggles items, Enter confirms the checked
+    /// ones. Returns the checked values (`None` = cancelled, `Some(vec![])` =
+    /// confirmed with nothing checked).
+    async fn choose_multi(&self, title: &str, items: Vec<ChoiceItem>) -> Option<Vec<String>> {
+        let joined = self.choose_menu(ChoiceMenu::multi(title, items)).await?;
+        Some(
+            joined
+                .split('\n')
+                .filter(|value| !value.is_empty())
+                .map(str::to_string)
+                .collect(),
+        )
+    }
+
+    async fn choose_menu(&self, menu: ChoiceMenu) -> Option<String> {
+        if menu.matching().is_empty() {
             return None;
         }
         let (tx, rx) = oneshot::channel();
@@ -443,7 +503,7 @@ impl ChatSession {
         }
         {
             let mut app = lock_app(&self.app);
-            app.set_choice_menu(Some(ChoiceMenu::new(title, items)));
+            app.set_choice_menu(Some(menu));
         }
         self.wake.notify_one();
         rx.await.ok().flatten()
@@ -602,72 +662,266 @@ impl ChatSession {
                 self.load_startup_session(cwd, &target).await
             }
             StartupMode::PickSession => {
-                let sessions = self.project_sessions(cwd);
-                if sessions.is_empty() {
-                    {
-                        let mut app = lock_app(&self.app);
-                        app.transcript_mut().notice(
+                loop {
+                    let sessions = self.project_sessions(cwd);
+                    if sessions.is_empty() {
+                        self.notice_plain(
                             "No sessions found for this project — starting a new one.",
                         );
+                        return self.start_new_session(cwd).await;
                     }
-                    self.wake.notify_one();
-                    return self.start_new_session(cwd).await;
-                }
-                let mut items: Vec<ChoiceItem> = sessions
-                    .iter()
-                    .map(|session| {
-                        let label = if session.name.is_empty() {
-                            session.id.clone()
-                        } else {
-                            session.name.clone()
-                        };
-                        let kind = session.session_type.as_deref().unwrap_or("user");
-                        ChoiceItem {
-                            value: session.id.clone(),
-                            label,
-                            description: Some(format!("{} msg · {kind}", session.message_count)),
+                    let mut items: Vec<ChoiceItem> = vec![ChoiceItem {
+                        value: "new".into(),
+                        label: "＋ New Session".into(),
+                        description: None,
+                    }];
+                    items.extend(Self::session_choice_items(&sessions));
+                    items.push(ChoiceItem {
+                        value: "!delete".into(),
+                        label: "🗑 Delete sessions…".into(),
+                        description: Some(format!("{} available", sessions.len())),
+                    });
+                    items.push(ChoiceItem {
+                        value: "cancel".into(),
+                        label: "Cancel".into(),
+                        description: None,
+                    });
+                    let Some(value) = self.choose("Select Session", items).await else {
+                        self.notice_plain("No session selected — starting a new one.");
+                        return self.start_new_session(cwd).await;
+                    };
+                    match value.as_str() {
+                        "cancel" => {
+                            self.notice_plain("No session selected — starting a new one.");
+                            return self.start_new_session(cwd).await;
                         }
-                    })
+                        "new" => return self.start_new_session(cwd).await,
+                        "!delete" => {
+                            self.delete_sessions_menu(&sessions).await;
+                            continue;
+                        }
+                        id => {
+                            let Some(target) = sessions.into_iter().find(|session| session.id == id)
+                            else {
+                                return self.start_new_session(cwd).await;
+                            };
+                            return self.load_startup_session(cwd, &target).await;
+                        }
+                    }
+                }
+            }
+            StartupMode::Edit => self.edit_project_session(cwd).await,
+        }
+    }
+
+    /// Session choice items shared by the `s` picker and the `e` flow.
+    fn session_choice_items(sessions: &[GooseSession]) -> Vec<ChoiceItem> {
+        sessions
+            .iter()
+            .map(|session| {
+                let label = if session.name.is_empty() {
+                    session.id.clone()
+                } else {
+                    session.name.clone()
+                };
+                let kind = session.session_type.as_deref().unwrap_or("user");
+                ChoiceItem {
+                    value: session.id.clone(),
+                    label,
+                    description: Some(format!("{} msg · {kind}", session.message_count)),
+                }
+            })
+            .collect()
+    }
+
+    /// Sessions DB used for listing user messages and deleting sessions.
+    fn sessions_db_path(&self) -> Option<PathBuf> {
+        self.sessions_db.clone().or_else(default_sessions_db_path)
+    }
+
+    /// The "Delete sessions..." dialog from the original wizard: select
+    /// individually (multi-select), clean empty sessions, or clean all
+    /// sessions of this project. Returns true when something was deleted.
+    async fn delete_sessions_menu(&self, sessions: &[GooseSession]) {
+        if sessions.is_empty() {
+            self.notice_plain("No sessions in this directory.");
+            return;
+        }
+        let empty_count = sessions.iter().filter(|s| s.message_count == 0).count();
+        let items = vec![
+            ChoiceItem {
+                value: "select".into(),
+                label: "Select individually".into(),
+                description: None,
+            },
+            ChoiceItem {
+                value: "empty".into(),
+                label: "Clean empty sessions".into(),
+                description: Some(format!("({empty_count} sessions)")),
+            },
+            ChoiceItem {
+                value: "all".into(),
+                label: "Clean all sessions in this directory".into(),
+                description: Some(format!("({} sessions)", sessions.len())),
+            },
+            ChoiceItem {
+                value: "back".into(),
+                label: "← Go back".into(),
+                description: None,
+            },
+        ];
+        let Some(mode) = self.choose("Delete sessions:", items).await else {
+            return;
+        };
+        match mode.as_str() {
+            "empty" => {
+                let targets: Vec<GooseSession> = sessions
+                    .iter()
+                    .filter(|session| session.message_count == 0)
+                    .cloned()
                     .collect();
-                items.push(ChoiceItem {
-                    value: "new".into(),
-                    label: "＋ New Session".into(),
-                    description: None,
-                });
-                items.push(ChoiceItem {
-                    value: "cancel".into(),
-                    label: "Cancel".into(),
-                    description: None,
-                });
-                let Some(value) = self.choose("Select Session", items).await else {
-                    {
-                        let mut app = lock_app(&self.app);
-                        app.transcript_mut().notice(
-                            "No session selected — starting a new one.",
-                        );
-                    }
-                    self.wake.notify_one();
-                    return self.start_new_session(cwd).await;
-                };
-                if value == "cancel" {
-                    {
-                        let mut app = lock_app(&self.app);
-                        app.transcript_mut().notice(
-                            "No session selected — starting a new one.",
-                        );
-                    }
-                    self.wake.notify_one();
-                    return self.start_new_session(cwd).await;
+                if targets.is_empty() {
+                    self.notice_plain("No empty sessions in this directory.");
+                    return;
                 }
-                if value == "new" {
-                    return self.start_new_session(cwd).await;
-                }
-                let Some(target) = sessions.into_iter().find(|session| session.id == value) else {
-                    return self.start_new_session(cwd).await;
+                let question =
+                    format!("Delete {empty_count} empty sessions in this directory?");
+                self.confirm_and_delete(targets, question).await;
+            }
+            "all" => {
+                let question =
+                    format!("Delete all {} sessions in this directory?", sessions.len());
+                self.confirm_and_delete(sessions.to_vec(), question).await;
+            }
+            "select" => {
+                let items: Vec<ChoiceItem> = Self::session_choice_items(sessions);
+                let picked = self
+                    .choose_multi(
+                        "Select sessions to delete (Space to toggle, Enter to confirm)",
+                        items,
+                    )
+                    .await;
+                let Some(picked) = picked.filter(|picked| !picked.is_empty()) else {
+                    return;
                 };
-                self.load_startup_session(cwd, &target).await
+                let targets: Vec<GooseSession> = sessions
+                    .iter()
+                    .filter(|session| picked.contains(&session.id))
+                    .cloned()
+                    .collect();
+                self.delete_sessions(&targets).await;
+            }
+            _ => {}
+        }
+    }
+
+    async fn confirm_and_delete(&self, targets: Vec<GooseSession>, question: String) {
+        let items = vec![
+            ChoiceItem {
+                value: "delete".into(),
+                label: "Delete".into(),
+                description: None,
+            },
+            ChoiceItem {
+                value: "cancel".into(),
+                label: "Cancel".into(),
+                description: None,
+            },
+        ];
+        if self.choose(&question, items).await.as_deref() == Some("delete") {
+            self.delete_sessions(&targets).await;
+        }
+    }
+
+    async fn delete_sessions(&self, targets: &[GooseSession]) {
+        let Some(db_path) = self.sessions_db_path() else {
+            self.notice_warning("Sessions database not found — nothing deleted.");
+            return;
+        };
+        let mut ok = 0usize;
+        let mut failed = 0usize;
+        for session in targets {
+            if delete_session_by_id(&db_path, &session.id) {
+                ok += 1;
+            } else {
+                failed += 1;
             }
         }
+        let mut parts = vec![format!("{ok} deleted")];
+        if failed > 0 {
+            parts.push(format!("{failed} failed"));
+        }
+        self.notice_plain(&format!("Done: {}", parts.join(", ")));
+    }
+
+    /// `rossii e`: pick a project session, pick one of its user messages, then
+    /// truncate the conversation from that message's timestamp
+    /// (`_goose/unstable/session/conversation/truncate`) and open the session
+    /// at that point. Cancelling anywhere opens the picked session as is.
+    async fn edit_project_session(&self, cwd: &str) -> Result<String, AcpError> {
+        let sessions = self.project_sessions(cwd);
+        if sessions.is_empty() {
+            self.notice_plain("No sessions found for this project — starting a new one.");
+            return self.start_new_session(cwd).await;
+        }
+        let mut items = Self::session_choice_items(&sessions);
+        items.push(ChoiceItem {
+            value: "cancel".into(),
+            label: "Cancel".into(),
+            description: None,
+        });
+        let picked_session = self.choose("Edit Session — pick one to roll back", items).await;
+        let Some(value) = picked_session.filter(|value| value != "cancel") else {
+            self.notice_plain("No session selected — starting a new one.");
+            return self.start_new_session(cwd).await;
+        };
+        let Some(target) = sessions.into_iter().find(|session| session.id == value) else {
+            return self.start_new_session(cwd).await;
+        };
+
+        let Some(db_path) = self.sessions_db_path() else {
+            self.notice_warning("Sessions database not found — opening the session as is.");
+            return self.load_startup_session(cwd, &target).await;
+        };
+        let messages = list_user_messages(&db_path, &target.id).unwrap_or_default();
+        if messages.is_empty() {
+            self.notice_warning("No user messages to roll back to — opening the session as is.");
+            return self.load_startup_session(cwd, &target).await;
+        }
+
+        let items: Vec<ChoiceItem> = messages
+            .iter()
+            .enumerate()
+            .map(|(index, message)| ChoiceItem {
+                value: index.to_string(),
+                label: message_preview(&message.text),
+                description: Some(format!(
+                    "message {} · {}",
+                    index + 1,
+                    format_message_time(message.created_timestamp)
+                )),
+            })
+            .collect();
+        let picked = self.choose("Select Message to Roll Back To", items).await;
+        let Some(index) = picked.and_then(|value| value.parse::<usize>().ok()) else {
+            self.notice_plain("Rollback cancelled — opening the session as is.");
+            return self.load_startup_session(cwd, &target).await;
+        };
+        let Some(message) = messages.get(index) else {
+            self.notice_plain("Rollback cancelled — opening the session as is.");
+            return self.load_startup_session(cwd, &target).await;
+        };
+
+        let client: &dyn RequestClient = self.client.as_ref();
+        let truncate_from = u64::try_from(message.created_timestamp).unwrap_or(0);
+        match truncate_session_conversation(client, &target.id, truncate_from).await {
+            Ok(()) => self.notice_plain(&format!(
+                "Rolled back to before: {}",
+                message_preview(&message.text)
+            )),
+            Err(error) => self.notice_warning(&format!("Rollback failed: {error}")),
+        }
+        self.load_startup_session(cwd, &target).await
     }
 
     /// Sessions that belong to the current project: `cwd`, its git repo root
@@ -1439,9 +1693,12 @@ impl ChatSession {
                     .collect()
             })
             .unwrap_or_default();
-        // Only `custom_*` providers keep a JSON model list; reading goose's
-        // custom_providers JSON comes with the non-chat increment.
-        let custom_models: Vec<CustomProviderModelOption> = Vec::new();
+        // Only `custom_*` providers keep a JSON model list.
+        let custom_models: Vec<CustomProviderModelOption> = if current_provider.starts_with("custom_") {
+            get_custom_provider_models(&self.goose_custom_providers_dir(), &current_provider)
+        } else {
+            Vec::new()
+        };
         let history = self
             .read_project_meta()
             .and_then(|meta| meta.model_history.get(&current_provider).cloned())
@@ -1815,11 +2072,105 @@ impl ChatSession {
         self.wake.notify_one();
     }
 
+    /// Fetch the current provider's model list from its own API, let the user
+    /// pick one and apply it (port of `fetchModelsForCurrentProvider`).
     async fn fetch_models_for_current_provider(&self) {
-        let mut app = lock_app(&self.app);
-        app.transcript_mut().notice(
-            "⚠ Fetching models needs the provider config (goose config.yaml / custom_providers), which is not ported yet — use /model <name>.",
+        let provider_name = lock_app(&self.app).provider().to_string();
+        let provider = current_provider_config(
+            &self.goose_config_path(),
+            &self.goose_custom_providers_dir(),
+            &provider_name,
         );
+        let Some(provider) = provider.filter(|provider| provider.http_base_url().is_some()) else {
+            self.notice_warning(&format!(
+                "\"{provider_name}\" is not an HTTP provider with a base_url — cannot fetch models. Use /model <name>."
+            ));
+            return;
+        };
+        let base_url = provider.http_base_url().unwrap_or_default().to_string();
+        if !provider.has_auth_token() {
+            self.notice_plain(&format!(
+                "(no key for \"{}\" — asking without Authorization)",
+                provider.name
+            ));
+        }
+        self.notice_plain(&format!("🔄 Fetching models from {base_url}…"));
+        match fetch_models(&provider).await {
+            Ok(models) if models.is_empty() => {
+                self.notice_warning("The API returned no models.");
+            }
+            Ok(models) => {
+                self.notice_plain(&format!(
+                    "Found {} model(s) at {}.",
+                    models.len(),
+                    provider.name
+                ));
+                let history = self
+                    .read_project_meta()
+                    .and_then(|meta| meta.model_history.get(&provider.name).cloned())
+                    .unwrap_or_default();
+                let items: Vec<ChoiceItem> = models
+                    .iter()
+                    .map(|model| {
+                        let mut details = vec![match model.context_limit {
+                            Some(limit) => format!("context: {}", format_number(limit)),
+                            None => "context: 128k default".to_string(),
+                        }];
+                        if model.supports_vision == Some(true) {
+                            details.push("vision".into());
+                        }
+                        ChoiceItem {
+                            value: model.id.clone(),
+                            label: model.id.clone(),
+                            description: Some(details.join(" · ")),
+                        }
+                    })
+                    .collect();
+                let items: Vec<ChoiceItem> =
+                    order_by_usage(&items, &history, |item| item.value.as_str());
+                let title = format!("Models from {}", provider.name);
+                if let Some(value) = self.choose(&title, items).await {
+                    if let Some(picked) = models.iter().find(|model| model.id == value) {
+                        self.apply_fetched_model(picked, &provider).await;
+                    }
+                }
+            }
+            Err(error) => {
+                self.notice_warning(&format!("Failed to fetch models: {error}"));
+            }
+        }
+    }
+
+    /// Apply a fetched model and, for `custom_*` providers, record a model the
+    /// provider JSON does not list yet (so both wizards see the same list).
+    async fn apply_fetched_model(&self, model: &ApiModelInfo, provider: &ProviderInfo) {
+        self.apply_config_change(ConfigChange::Model, &model.id).await;
+        if provider.name.starts_with("custom_") {
+            let custom_dir = self.goose_custom_providers_dir();
+            if !is_model_in_custom_provider_json(&custom_dir, &provider.name, &model.id) {
+                let context_limit = model.context_limit.unwrap_or(128_000);
+                if add_model_to_custom_provider_json(
+                    &custom_dir,
+                    &provider.name,
+                    &model.id,
+                    Some(context_limit),
+                    model.supports_vision,
+                ) {
+                    let vision = if model.supports_vision == Some(true) {
+                        ", supports_vision: true"
+                    } else {
+                        ""
+                    };
+                    self.notice_plain(&format!(
+                        "⚙ Added \"{}\" to {} (context_limit: {}{})",
+                        model.id,
+                        provider.name,
+                        format_number(context_limit),
+                        vision
+                    ));
+                }
+            }
+        }
     }
 
     async fn show_timeouts_menu(&self) {
@@ -1946,6 +2297,16 @@ impl ChatSession {
             .map(PathBuf::from)
             .unwrap_or_default()
             .join(".config/goose/config.yaml")
+    }
+
+    /// Goose's custom provider JSONs (`~/.config/goose/custom_providers`,
+    /// next to the config.yaml path).
+    fn goose_custom_providers_dir(&self) -> PathBuf {
+        let config_path = self.goose_config_path();
+        config_path
+            .parent()
+            .map(|dir| dir.join("custom_providers"))
+            .unwrap_or_else(|| PathBuf::from("custom_providers"))
     }
 
     fn current_set_snapshot(&self) -> CurrentSet {
@@ -2349,9 +2710,12 @@ impl ChatSession {
                 model: Some(value.to_string()),
                 thinking_effort: None,
             },
+            // A provider switch resolves the model afterwards: either the
+            // first model the new provider reports, or the model picker when
+            // it reports none. Re-applying the old provider's model is wrong.
             ConfigChange::Provider => SessionConfig {
                 provider: Some(value.to_string()),
-                model: current.model.clone(),
+                model: None,
                 thinking_effort: None,
             },
             ConfigChange::Effort => SessionConfig {
@@ -2362,40 +2726,132 @@ impl ChatSession {
         };
         let client: &dyn RequestClient = self.client.as_ref();
         let outcome = apply_session_config(client, &session_id, &desired, &current).await;
-        let mut app = lock_app(&self.app);
-        if let Some(Value::Array(options)) = outcome.config_options.as_ref() {
-            app.transcript_mut().set_config_options(options);
+        {
+            let mut app = lock_app(&self.app);
+            if let Some(Value::Array(options)) = outcome.config_options.as_ref() {
+                app.transcript_mut().set_config_options(options);
+            }
+            if let Some(warning) = outcome.warning {
+                app.transcript_mut().notice(format!("⚠ {warning}"));
+                return;
+            }
+            match change {
+                ConfigChange::Model => {
+                    let provider = outcome
+                        .provider
+                        .clone()
+                        .or(current.provider)
+                        .unwrap_or_default();
+                    let model = outcome.model.clone().or(current.model).unwrap_or_default();
+                    app.set_provider_model(&provider, &model);
+                    app.transcript_mut().notice(format!(
+                        "⚙ Model changed to {}",
+                        outcome.model.unwrap_or_else(|| value.to_string())
+                    ));
+                }
+                ConfigChange::Effort => {
+                    let provider = outcome
+                        .provider
+                        .clone()
+                        .or(current.provider)
+                        .unwrap_or_default();
+                    let model = outcome.model.clone().or(current.model).unwrap_or_default();
+                    app.set_provider_model(&provider, &model);
+                    app.transcript_mut().notice(format!(
+                        "⚙ Thinking effort changed to {}",
+                        outcome.thinking_effort.unwrap_or_else(|| value.to_string())
+                    ));
+                }
+                ConfigChange::Provider => {}
+            }
         }
-        if let Some(warning) = outcome.warning {
-            app.transcript_mut().notice(format!("⚠ {warning}"));
+        if matches!(change, ConfigChange::Effort) {
             return;
         }
-        let provider = outcome
+        if !matches!(change, ConfigChange::Provider) {
+            self.persist_selection();
+            return;
+        }
+
+        // Provider changed: pick the first model of the new provider's list,
+        // or open the model picker when goose reported no models (the user can
+        // fetch them there).
+        let new_provider = outcome
             .provider
             .clone()
-            .or(current.provider)
-            .unwrap_or_default();
-        let model = outcome.model.clone().or(current.model).unwrap_or_default();
-        app.set_provider_model(&provider, &model);
-        let notice = match change {
-            ConfigChange::Model => format!(
-                "⚙ Model changed to {}",
-                outcome.model.unwrap_or_else(|| value.to_string())
-            ),
-            ConfigChange::Provider => format!(
-                "⚙ Provider changed to {}, model: {model}",
-                outcome.provider.unwrap_or_else(|| value.to_string())
-            ),
-            ConfigChange::Effort => format!(
-                "⚙ Thinking effort changed to {}",
-                outcome.thinking_effort.unwrap_or_else(|| value.to_string())
-            ),
+            .unwrap_or_else(|| value.to_string());
+        let (options, reported_model) = {
+            let app = lock_app(&self.app);
+            let options = app
+                .transcript()
+                .config_options()
+                .map(|options| options.to_vec())
+                .unwrap_or_default();
+            // Only what goose reports for the new provider counts here: falling
+            // back to `app.model()` would resurrect the previous provider's
+            // model, which is exactly what a provider switch must not keep.
+            let reported = option_value(&Value::Array(options.clone()), "model")
+                .filter(|value| !value.is_empty());
+            (options, reported)
         };
-        app.transcript_mut().notice(notice);
-        drop(app);
-        if !matches!(change, ConfigChange::Effort) {
+        let Some(first_model) = first_model_option_value(&options) else {
+            {
+                let mut app = lock_app(&self.app);
+                app.set_provider_model(
+                    &new_provider,
+                    reported_model.as_deref().unwrap_or_default(),
+                );
+                app.transcript_mut()
+                    .notice(format!("⚙ Provider changed to {new_provider}"));
+            }
             self.persist_selection();
+            // Boxed because provider change -> picker -> fetch -> apply model
+            // -> apply_config_change forms an async recursion cycle.
+            Box::pin(self.show_model_menu()).await;
+            return;
+        };
+
+        let current_after_provider = SessionConfig {
+            provider: Some(new_provider.clone()),
+            model: reported_model,
+            thinking_effort: None,
+        };
+        let model_outcome = apply_session_config(
+            client,
+            &session_id,
+            &SessionConfig {
+                provider: Some(new_provider.clone()),
+                model: Some(first_model.clone()),
+                thinking_effort: None,
+            },
+            &current_after_provider,
+        )
+        .await;
+        {
+            let mut app = lock_app(&self.app);
+            if let Some(Value::Array(options)) = model_outcome.config_options.as_ref() {
+                app.transcript_mut().set_config_options(options);
+            }
+            if let Some(warning) = model_outcome.warning {
+                app.set_provider_model(
+                    &new_provider,
+                    model_outcome
+                        .model
+                        .as_deref()
+                        .unwrap_or(current_after_provider.model.as_deref().unwrap_or_default()),
+                );
+                app.transcript_mut()
+                    .notice(format!("⚙ Provider changed to {new_provider}"));
+                app.transcript_mut().notice(format!("⚠ {warning}"));
+                return;
+            }
+            let model = model_outcome.model.unwrap_or(first_model);
+            app.set_provider_model(&new_provider, &model);
+            app.transcript_mut().notice(format!(
+                "⚙ Provider changed to {new_provider}, model: {model}"
+            ));
         }
+        self.persist_selection();
     }
 }
 

@@ -50,13 +50,17 @@ pub struct ChoiceItem {
 }
 
 /// A searchable overlay menu: typing narrows the list (substring match on
-/// `value` + `label`), arrows/Enter/Esc behave like a plain select list.
+/// `value` + `label`), arrows/Enter/Esc behave as a plain select list. In
+/// multi mode (used by the session deletion dialog) Space toggles the item
+/// under the cursor and Enter returns every checked value joined by `\n`.
 #[derive(Debug, Clone)]
 pub struct ChoiceMenu {
     title: String,
     items: Vec<ChoiceItem>,
     filter: String,
     selected: usize,
+    multi: bool,
+    checked: std::collections::BTreeSet<String>,
 }
 
 impl ChoiceMenu {
@@ -66,7 +70,25 @@ impl ChoiceMenu {
             items,
             filter: String::new(),
             selected: 0,
+            multi: false,
+            checked: std::collections::BTreeSet::new(),
         }
+    }
+
+    /// Multi-select variant: Space toggles items, Enter confirms them all.
+    pub fn multi(title: impl Into<String>, items: Vec<ChoiceItem>) -> Self {
+        Self {
+            multi: true,
+            ..Self::new(title, items)
+        }
+    }
+
+    pub fn is_multi(&self) -> bool {
+        self.multi
+    }
+
+    pub fn is_checked(&self, value: &str) -> bool {
+        self.checked.contains(value)
     }
 
     pub fn title(&self) -> &str {
@@ -100,6 +122,26 @@ impl ChoiceMenu {
         self.matching()
             .get(self.selected)
             .map(|item| item.value.clone())
+    }
+
+    /// Space in multi mode: toggle the item under the cursor.
+    fn toggle_selected(&mut self) {
+        if let Some(value) = self.selected_value() {
+            if !self.checked.remove(&value) {
+                self.checked.insert(value);
+            }
+        }
+    }
+
+    /// Enter in multi mode: checked values in list order, joined by `\n`
+    /// (empty string when nothing is checked).
+    fn checked_values(&self) -> String {
+        self.items
+            .iter()
+            .filter(|item| self.checked.contains(&item.value))
+            .map(|item| item.value.as_str())
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 
     fn select_prev(&mut self) {
@@ -605,6 +647,11 @@ impl ChatApp {
                     return AppAction::None;
                 }
                 Enter => {
+                    if menu.is_multi() {
+                        let values = menu.checked_values();
+                        self.choice = None;
+                        return AppAction::Choice(Some(values));
+                    }
                     let selected = menu.selected_value();
                     if selected.is_some() {
                         self.choice = None;
@@ -616,6 +663,14 @@ impl ChatApp {
                 }
                 Backspace => {
                     menu.backspace();
+                    return AppAction::None;
+                }
+                Char(' ')
+                    if menu.is_multi()
+                        && !key.modifiers.contains(KeyModifiers::ALT)
+                        && !key.modifiers.contains(KeyModifiers::CONTROL) =>
+                {
+                    menu.toggle_selected();
                     return AppAction::None;
                 }
                 Char(ch)

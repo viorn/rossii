@@ -353,11 +353,12 @@ fn choice_lines(app: &ChatApp, width: usize) -> Vec<String> {
     } else {
         format!("{}▏", menu.filter())
     };
-    lines.push(truncate_to_width(
-        &format!("Search: {label}"),
-        width,
-        "…",
-    ));
+    let search_line = if menu.is_multi() {
+        format!("Search: {label} · Space toggle · Enter confirm")
+    } else {
+        format!("Search: {label}")
+    };
+    lines.push(truncate_to_width(&search_line, width, "…"));
     let items = menu.matching();
     if items.is_empty() {
         return lines;
@@ -372,12 +373,17 @@ fn choice_lines(app: &ChatApp, width: usize) -> Vec<String> {
     for (offset, item) in items.iter().skip(start).take(height).enumerate() {
         let index = start + offset;
         let marker = if index == selected { "▶ " } else { "  " };
+        let checkbox = if menu.is_multi() {
+            if menu.is_checked(&item.value) { "[x] " } else { "[ ] " }
+        } else {
+            ""
+        };
         let description = item
             .description
             .as_deref()
             .map(|description| format!(" — {description}"))
             .unwrap_or_default();
-        let raw = format!("{marker}{}{description}", item.label);
+        let raw = format!("{marker}{checkbox}{}{description}", item.label);
         lines.push(truncate_to_width(&raw, width, "…"));
     }
     lines

@@ -160,6 +160,128 @@ fn to_iso_utc(value: &str) -> String {
     }
 }
 
+/// One user message of a stored session, for `rossii e` rollback.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionUserMessage {
+    /// Goose's `created_timestamp` (the value `conversation/truncate` takes:
+    /// it deletes every message with `created_timestamp >= truncateFrom`).
+    pub created_timestamp: i64,
+    pub text: String,
+}
+
+/// Text of a stored message: the `text` blocks of its `content_json` array,
+/// joined. Tool results (`toolResponse`) and other block kinds yield `""`.
+fn message_text(content_json: &str) -> String {
+    let Ok(content) = serde_json::from_str::<Value>(content_json) else {
+        return String::new();
+    };
+    let blocks = match content {
+        Value::Array(blocks) => blocks,
+        Value::String(text) => return text,
+        _ => return String::new(),
+    };
+    blocks
+        .iter()
+        .filter_map(|block| match block.get("type").and_then(Value::as_str) {
+            Some("text") => block.get("text").and_then(Value::as_str),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join("")
+}
+
+/// User-visible user messages of a session, oldest first. Turn-context and
+/// tool-result rows are `role = 'user'` too but are not something the user
+/// typed; they are filtered out by their first block type / `userVisible`.
+pub fn list_user_messages(db_path: &Path, session_id: &str) -> Option<Vec<SessionUserMessage>> {
+    if !db_path.exists() {
+        return None;
+    }
+    let conn = Connection::open_with_flags(db_path, OpenFlags::SQLITE_OPEN_READ_ONLY).ok()?;
+    let mut stmt = conn
+        .prepare(
+            "SELECT content_json, created_timestamp FROM messages
+             WHERE session_id = ?1
+               AND role = 'user'
+               AND COALESCE(json_extract(metadata_json, '$.userVisible'), 1) != 0
+             ORDER BY created_timestamp, id",
+        )
+        .ok()?;
+    let rows = stmt
+        .query_map(params![session_id], |row| {
+            let content: Option<String> = row.get(0)?;
+            let timestamp: i64 = row.get(1)?;
+            Ok((content.unwrap_or_default(), timestamp))
+        })
+        .ok()?;
+    let mut messages = Vec::new();
+    for row in rows {
+        let (content, created_timestamp) = row.ok()?;
+        // Skip tool results: they carry a `toolResponse` block, not text.
+        let parsed: Value = serde_json::from_str(&content).unwrap_or(Value::Null);
+        let is_tool_result = parsed
+            .as_array()
+            .is_some_and(|blocks| blocks.iter().any(|b| b.get("type").and_then(Value::as_str) == Some("toolResponse")));
+        if is_tool_result {
+            continue;
+        }
+        let text = message_text(&content);
+        if text.trim().is_empty() {
+            continue;
+        }
+        messages.push(SessionUserMessage {
+            created_timestamp,
+            text,
+        });
+    }
+    Some(messages)
+}
+
+/// Tables that carry per-session rows; only the ones present are deleted
+/// (goose added `usage_ledger` after the first sessions.db schema).
+const SESSION_CHILD_TABLES: [&str; 2] = ["messages", "usage_ledger"];
+
+/// Delete a session (and its child rows) from goose's DB. Port of
+/// `deleteSessionById` from `src/sessions.ts`; returns true on success.
+pub fn delete_session_by_id(db_path: &Path, session_id: &str) -> bool {
+    if !db_path.exists() {
+        return false;
+    }
+    let Ok(mut conn) = Connection::open(db_path) else {
+        return false;
+    };
+    let _ = conn.busy_timeout(std::time::Duration::from_millis(5000));
+    let tables: Vec<String> = match conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table'")
+        .and_then(|mut stmt| {
+            stmt.query_map([], |row| row.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()
+        }) {
+        Ok(tables) => tables,
+        Err(_) => return false,
+    };
+    let Ok(tx) = conn.transaction() else {
+        return false;
+    };
+    for table in SESSION_CHILD_TABLES {
+        if tables.iter().any(|name| name == table) {
+            if tx
+                .execute(&format!("DELETE FROM {table} WHERE session_id = ?1"), params![session_id])
+                .is_err()
+            {
+                return false;
+            }
+        }
+    }
+    if tx
+        .execute("DELETE FROM sessions WHERE id = ?1", params![session_id])
+        .is_err()
+    {
+        return false;
+    }
+    tx.commit().is_ok()
+}
+
 /// List visible sessions (DB first, CLI fallback). Never panics.
 pub fn list_sessions() -> Vec<GooseSession> {
     if let Some(path) = default_sessions_db_path() {

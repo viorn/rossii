@@ -370,6 +370,36 @@ fn choice_menu_filters_items_and_returns_selection() {
 }
 
 #[test]
+fn multi_choice_menu_toggles_with_space_and_confirms_checked() {
+    use rossii::tui::app::{ChoiceItem, ChoiceMenu};
+    let mut app = app();
+    app.set_choice_menu(Some(ChoiceMenu::multi(
+        "Select sessions to delete",
+        vec![
+            ChoiceItem { value: "s1".into(), label: "One".into(), description: None },
+            ChoiceItem { value: "s2".into(), label: "Two".into(), description: None },
+            ChoiceItem { value: "s3".into(), label: "Three".into(), description: None },
+        ],
+    )));
+    assert_eq!(app.handle_key(key(KeyCode::Char(' '))), AppAction::None);
+    assert!(app.choice_menu().unwrap().is_checked("s1"));
+    assert_eq!(app.handle_key(key(KeyCode::Down)), AppAction::None);
+    assert_eq!(app.handle_key(key(KeyCode::Char(' '))), AppAction::None);
+    assert!(app.choice_menu().unwrap().is_checked("s2"));
+    assert_eq!(app.handle_key(key(KeyCode::Char(' '))), AppAction::None);
+    assert!(!app.choice_menu().unwrap().is_checked("s2"), "Space toggles off");
+    assert_eq!(app.handle_key(key(KeyCode::Down)), AppAction::None);
+    assert_eq!(app.handle_key(key(KeyCode::Char(' '))), AppAction::None);
+    assert_eq!(
+        app.handle_key(key(KeyCode::Enter)),
+        AppAction::Choice(Some("s1\ns3".into())),
+        "checked values in list order, joined by newline"
+    );
+    assert!(app.choice_menu().is_none());
+    assert_eq!(app.composer().text(), "", "Space never leaks into the composer");
+}
+
+#[test]
 fn choice_menu_esc_cancels_and_arrows_navigate() {
     use rossii::tui::app::{ChoiceItem, ChoiceMenu};
     let mut app = app();
