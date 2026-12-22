@@ -155,6 +155,89 @@ fn local_think_tool_work_commands_update_the_transcript() {
 }
 
 #[test]
+fn ctrl_t_collapses_and_expands_all_blocks() {
+    let mut app = app();
+    // First working segment: a thought and a tool call.
+    send(
+        &mut app,
+        json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": "hmm"}
+        }),
+    );
+    app.transcript_mut().close_thought();
+    send(
+        &mut app,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "t1",
+            "title": "shell",
+            "status": "in_progress"
+        }),
+    );
+    app.transcript_mut().close_tool_group();
+    app.transcript_mut().close_work_group();
+    // Second working segment with its own thought.
+    send(
+        &mut app,
+        json!({
+            "sessionUpdate": "agent_thought_chunk",
+            "content": {"type": "text", "text": "more"}
+        }),
+    );
+    app.transcript_mut().close_thought();
+
+    // BlockMode::Closed: every collapsible layer starts collapsed.
+    assert!(!app.transcript().work_group(0).is_expanded());
+    assert!(!app.transcript().work_group(1).is_expanded());
+    assert!(!app.transcript().thought(0).is_expanded());
+    assert!(!app.transcript().thought(1).is_expanded());
+    assert!(!app.transcript().tool_group(0).is_expanded());
+    assert!(!app.transcript().tool_block(0).is_expanded());
+
+    type_text(&mut app, "draft");
+    assert_eq!(app.handle_key(ctrl('t')), AppAction::None);
+    assert_eq!(app.composer().text(), "draft", "Ctrl+T does not type a 't'");
+    assert!(app.transcript().work_group(0).is_expanded());
+    assert!(app.transcript().work_group(1).is_expanded());
+    assert!(app.transcript().thought(0).is_expanded());
+    assert!(app.transcript().thought(1).is_expanded());
+    assert!(app.transcript().tool_group(0).is_expanded());
+    assert!(app.transcript().tool_block(0).is_expanded());
+
+    // Second press collapses every layer back.
+    assert_eq!(app.handle_key(ctrl('t')), AppAction::None);
+    assert!(!app.transcript().work_group(0).is_expanded());
+    assert!(!app.transcript().work_group(1).is_expanded());
+    assert!(!app.transcript().thought(0).is_expanded());
+    assert!(!app.transcript().thought(1).is_expanded());
+    assert!(!app.transcript().tool_group(0).is_expanded());
+    assert!(!app.transcript().tool_block(0).is_expanded());
+
+    // Manually collapsing the visible Working bars hides the children; since
+    // nothing is visibly expanded, Ctrl+T expands everything again.
+    app.handle_key(ctrl('t'));
+    app.transcript_mut().work_group_mut(0).set_expanded(false);
+    app.transcript_mut().work_group_mut(1).set_expanded(false);
+    assert_eq!(app.handle_key(ctrl('t')), AppAction::None);
+    assert!(app.transcript().work_group(0).is_expanded());
+    assert!(app.transcript().work_group(1).is_expanded());
+    assert!(app.transcript().thought(0).is_expanded());
+    assert!(app.transcript().thought(1).is_expanded());
+    assert!(app.transcript().tool_group(0).is_expanded());
+    assert!(app.transcript().tool_block(0).is_expanded());
+
+    // One expanded segment still counts as "something is open": collapse all.
+    app.transcript_mut().work_group_mut(0).set_expanded(false);
+    assert_eq!(app.handle_key(ctrl('t')), AppAction::None);
+    assert!(!app.transcript().work_group(0).is_expanded());
+    assert!(!app.transcript().work_group(1).is_expanded());
+    assert!(!app.transcript().thought(0).is_expanded());
+    assert!(!app.transcript().tool_group(0).is_expanded());
+    assert!(!app.transcript().tool_block(0).is_expanded());
+}
+
+#[test]
 fn unknown_slash_command_is_sent_as_a_prompt() {
     let mut app = app();
     type_text(&mut app, "/nope arg");

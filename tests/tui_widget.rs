@@ -203,6 +203,145 @@ fn scrolling_shows_earlier_lines() {
 }
 
 #[test]
+fn new_content_does_not_drag_a_scrolled_up_view() {
+    let mut app = ChatApp::new(BlockMode::Closed);
+    app.set_provider_model("p", "m");
+    let text: String = (0..30)
+        .map(|i| format!("line-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.transcript_mut()
+        .handle_session_update(&json!({"update": {
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "m1",
+            "content": {"type": "text", "text": text}
+        }}));
+    let (lines, _) = render(&app, 40, 20);
+    assert!(lines.join("\n").contains("line-29"), "starts at the bottom");
+
+    // Scroll up one page: 15 transcript rows → 11 lines, so 4..=18 is visible.
+    app.handle_key(key(KeyCode::PageUp));
+    let (before, _) = render(&app, 40, 20);
+    let before = before.join("\n");
+    assert!(before.contains("line-18"), "{before}");
+    assert!(!before.contains("line-19"), "{before}");
+
+    // Stream more lines at the bottom while the user is reading in the middle.
+    let more = format!(
+        "\n{}",
+        (30..40)
+            .map(|i| format!("line-{i:02}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    app.transcript_mut()
+        .handle_session_update(&json!({"update": {
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "m1",
+            "content": {"type": "text", "text": more}
+        }}));
+    let (after, _) = render(&app, 40, 20);
+    let after = after.join("\n");
+    assert!(after.contains("line-18"), "view stayed put:\n{after}");
+    assert!(!after.contains("line-19"), "view did not shift down:\n{after}");
+    assert!(!after.contains("line-39"), "new bottom is off-screen:\n{after}");
+}
+
+#[test]
+fn streaming_follows_the_bottom_while_at_bottom() {
+    let mut app = ChatApp::new(BlockMode::Closed);
+    app.set_provider_model("p", "m");
+    let text: String = (0..30)
+        .map(|i| format!("line-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.transcript_mut()
+        .handle_session_update(&json!({"update": {
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "m1",
+            "content": {"type": "text", "text": text}
+        }}));
+    let (lines, _) = render(&app, 40, 20);
+    assert!(lines.join("\n").contains("line-29"));
+    let more = format!(
+        "\n{}",
+        (30..40)
+            .map(|i| format!("line-{i:02}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    app.transcript_mut()
+        .handle_session_update(&json!({"update": {
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "m1",
+            "content": {"type": "text", "text": more}
+        }}));
+    let (lines, _) = render(&app, 40, 20);
+    let body = lines.join("\n");
+    assert!(body.contains("line-39"), "still follows the bottom:\n{body}");
+    assert!(!body.contains("line-00"), "{body}");
+}
+
+#[test]
+fn scrolling_back_to_bottom_resumes_following() {
+    let mut app = ChatApp::new(BlockMode::Closed);
+    app.set_provider_model("p", "m");
+    let text: String = (0..30)
+        .map(|i| format!("line-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.transcript_mut()
+        .handle_session_update(&json!({"update": {
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "m1",
+            "content": {"type": "text", "text": text}
+        }}));
+    render(&app, 40, 20);
+    app.handle_key(key(KeyCode::PageUp));
+    let more = format!(
+        "\n{}",
+        (30..40)
+            .map(|i| format!("line-{i:02}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    app.transcript_mut()
+        .handle_session_update(&json!({"update": {
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "m1",
+            "content": {"type": "text", "text": more}
+        }}));
+    let (lines, _) = render(&app, 40, 20);
+    assert!(!lines.join("\n").contains("line-39"), "scrolled up stays put");
+
+    // PageDown back to the very bottom.
+    while app.scroll_from_bottom() > 0 {
+        app.handle_key(key(KeyCode::PageDown));
+    }
+    let (lines, _) = render(&app, 40, 20);
+    assert!(lines.join("\n").contains("line-39"), "bottom visible again");
+
+    // Once at the bottom, streaming follows again.
+    let more = format!(
+        "\n{}",
+        (40..50)
+            .map(|i| format!("line-{i:02}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    app.transcript_mut()
+        .handle_session_update(&json!({"update": {
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "m1",
+            "content": {"type": "text", "text": more}
+        }}));
+    let (lines, _) = render(&app, 40, 20);
+    let body = lines.join("\n");
+    assert!(body.contains("line-49"), "follow resumed:\n{body}");
+    assert!(!body.contains("line-34"), "{body}");
+}
+
+#[test]
 fn wheel_scrolls_exactly_one_line_per_notch() {
     use crossterm::event::{MouseEvent, MouseEventKind, KeyModifiers as MouseModifiers};
     use ratatui::layout::Rect;

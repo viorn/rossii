@@ -268,7 +268,9 @@ pub struct ChatApp {
     composer: Composer,
     items: Vec<AutocompleteItem>,
     menu: Option<Menu>,
-    scroll_from_bottom: usize,
+    /// Offset of the viewport from the bottom in rendered transcript lines.
+    /// `0` means the view follows the bottom as new content streams in.
+    scroll_from_bottom: Cell<usize>,
     /// Lines moved by one mouse-wheel notch (configurable in Settings).
     scroll_wheel_lines: usize,
     /// PageUp/PageDown step (configurable in Settings).
@@ -309,7 +311,7 @@ impl ChatApp {
             composer: Composer::new(),
             items: build_command_items(&[]),
             menu: None,
-            scroll_from_bottom: 0,
+            scroll_from_bottom: Cell::new(0),
             scroll_wheel_lines: DEFAULT_SCROLL_WHEEL,
             scroll_page: ScrollPage::Page,
             exit_armed: false,
@@ -353,7 +355,7 @@ impl ChatApp {
     }
 
     pub fn scroll_from_bottom(&self) -> usize {
-        self.scroll_from_bottom
+        self.scroll_from_bottom.get()
     }
 
     pub fn scroll_wheel_lines(&self) -> usize {
@@ -390,7 +392,7 @@ impl ChatApp {
 
     /// Jump back to the bottom of the transcript (e.g. after a session switch).
     pub fn reset_scroll(&mut self) {
-        self.scroll_from_bottom = 0;
+        self.scroll_from_bottom.set(0);
     }
 
     /// Active drag-selection of transcript text.
@@ -408,8 +410,29 @@ impl ChatApp {
     }
 
     /// Record the visible transcript extents from the last paint so the timer
-    /// tick can auto-scroll a drag-selection at an edge.
+    /// tick can auto-scroll a drag-selection at an edge. Also keeps a scrolled
+    /// up view anchored to the same top line when content grows or the
+    /// viewport resizes: follow only while at the bottom (pi-tui's
+    /// `ScrollView(follow: "end")` semantics).
     pub fn set_transcript_geometry(&self, rendered_len: usize, height: usize) {
+        if let Some((old_len, old_height)) = self.transcript_geometry.get() {
+            if old_len != rendered_len || old_height != height {
+                let scroll = self.scroll_from_bottom.get();
+                // At the bottom (or with everything fitting on screen) new
+                // content keeps following the end.
+                if scroll == 0 || old_len <= old_height {
+                    self.scroll_from_bottom.set(0);
+                } else {
+                    let old_scroll = scroll.min(old_len.saturating_sub(old_height));
+                    let top = old_len
+                        .saturating_sub(old_scroll)
+                        .saturating_sub(old_height);
+                    let new_scroll =
+                        rendered_len.saturating_sub(top.saturating_add(height));
+                    self.scroll_from_bottom.set(new_scroll);
+                }
+            }
+        }
         self.transcript_geometry.set(Some((rendered_len, height)));
     }
 
@@ -440,7 +463,7 @@ impl ChatApp {
             return false;
         }
         let max_scroll = rendered_len.saturating_sub(height);
-        let mut scroll = self.scroll_from_bottom.min(max_scroll);
+        let mut scroll = self.scroll_from_bottom.get().min(max_scroll);
         let before = scroll;
         for _ in 0..SELECTION_AUTOSCROLL_STEP {
             if auto.up {
@@ -459,7 +482,7 @@ impl ChatApp {
             self.selection_autoscroll = None;
             return false;
         }
-        self.scroll_from_bottom = scroll;
+        self.scroll_from_bottom.set(scroll);
         let end = rendered_len - scroll;
         let start = end.saturating_sub(height);
         let line = if auto.up {
@@ -684,11 +707,13 @@ impl ChatApp {
     }
 
     fn scroll_up(&mut self, lines: usize) {
-        self.scroll_from_bottom = self.scroll_from_bottom.saturating_add(lines);
+        self.scroll_from_bottom
+            .set(self.scroll_from_bottom.get().saturating_add(lines));
     }
 
     fn scroll_down(&mut self, lines: usize) {
-        self.scroll_from_bottom = self.scroll_from_bottom.saturating_sub(lines);
+        self.scroll_from_bottom
+            .set(self.scroll_from_bottom.get().saturating_sub(lines));
     }
 
     /// Mouse wheel scroll over the transcript.
@@ -830,6 +855,11 @@ impl ChatApp {
                 Char('j') => {
                     self.composer.insert_newline();
                     self.refresh_menu();
+                    return AppAction::None;
+                }
+                // Collapse/expand every transcript block (children included).
+                Char('t') => {
+                    self.transcript.toggle_all_blocks();
                     return AppAction::None;
                 }
                 _ => return AppAction::None,

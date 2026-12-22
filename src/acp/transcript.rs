@@ -838,6 +838,35 @@ impl Transcript {
 
     // ─── Toggle commands ────────────────────────────────────────────────────
 
+    /// Ctrl+T: collapse every block when any top-level `Working` segment is
+    /// expanded, otherwise expand every layer (Working, thoughts, tool
+    /// groups and individual tool calls). Visibility is decided by the
+    /// top-level segments, so manually collapsed bars with still-expanded
+    /// children count as collapsed.
+    pub fn toggle_all_blocks(&mut self) {
+        let collapse = self.work_groups.iter().any(|&entry| {
+            matches!(&self.entries[entry], Entry::Working(work) if work.is_expanded())
+        });
+        let expanded = !collapse;
+        for entry in &mut self.entries {
+            let Entry::Working(work) = entry else {
+                continue;
+            };
+            work.set_expanded(expanded);
+            for child in work.entries_mut() {
+                match child {
+                    WorkingChild::Thought(block) => block.set_expanded(expanded),
+                    WorkingChild::Tools(group) => {
+                        group.set_expanded(expanded);
+                        for tool in group.tools_mut() {
+                            tool.set_expanded(expanded);
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub fn toggle_all_thoughts(&mut self, args: &[&str]) {
         let Some(command) = parse_thought_command(args) else {
             self.push_notice("⚠ Usage: /think [toggle|expand|collapse] [all]");

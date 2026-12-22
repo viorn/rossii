@@ -122,7 +122,7 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
             state.transcript_mut().notice(format!("⚠ {warning}"));
         }
         state.transcript_mut().notice(
-            "Type / for the command list (Tab completes it, /help prints it) · /config changes provider, model, set or session · Ctrl+P config · Ctrl+O model · Ctrl+E $EDITOR",
+            "Type / for the command list (Tab completes it, /help prints it) · /config changes provider, model, set or session · Ctrl+P config · Ctrl+O model · Ctrl+E $EDITOR · Ctrl+T collapse/expand blocks",
         );
         state.transcript_mut().notice(
             "Enter sends; Ctrl+J or Shift+Enter adds a line (\\ then Enter works anywhere) · Enter during a turn adds to that turn, Esc cancels it",
