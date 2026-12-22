@@ -9,5 +9,6 @@ pub mod provider_config;
 pub mod rossii_config;
 pub mod sessions;
 pub mod tui;
+pub mod update;
 pub mod util;
 pub mod yaml;

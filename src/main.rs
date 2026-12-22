@@ -81,6 +81,13 @@ fn lock_app(app: &Mutex<ChatApp>) -> MutexGuard<'_, ChatApp> {
 
 #[tokio::main]
 async fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let command = args
+        .first()
+        .map(|arg| arg.trim_start_matches('-').to_ascii_lowercase());
+    if command.as_deref() == Some("update") {
+        std::process::exit(rossii::update::run_update(&args[1..]).await);
+    }
     if let Err(err) = run().await {
         eprintln!("rossii: {err}");
         std::process::exit(1);
