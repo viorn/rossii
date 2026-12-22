@@ -454,6 +454,7 @@ pub fn add_model_to_custom_provider_json(
     model_name: &str,
     context_limit: Option<u64>,
     supports_vision: Option<bool>,
+    supports_reasoning: Option<bool>,
 ) -> bool {
     let path = custom_provider_path(custom_dir, provider_name);
     let Some(text) = fs::read_to_string(&path).ok() else {
@@ -486,6 +487,9 @@ pub fn add_model_to_custom_provider_json(
     if supports_vision == Some(true) {
         entry.insert("supports_vision".into(), json!(true));
     }
+    if supports_reasoning == Some(true) {
+        entry.insert("reasoning".into(), json!(true));
+    }
     models.push(Value::Object(entry));
     match serde_json::to_string_pretty(&data) {
         Ok(text) => fs::write(&path, text).is_ok(),
@@ -512,6 +516,7 @@ pub fn get_custom_provider_models(
                 name: name.clone(),
                 context_limit: None,
                 supports_vision: false,
+                supports_reasoning: false,
             }),
             other => {
                 let name = other.get("name").and_then(Value::as_str)?;
@@ -520,10 +525,25 @@ pub fn get_custom_provider_models(
                     context_limit: positive_number(other.get("context_limit")),
                     supports_vision: other.get("supports_vision").and_then(Value::as_bool)
                         == Some(true),
+                    supports_reasoning: other.get("reasoning").and_then(Value::as_bool)
+                        == Some(true),
                 })
             }
         })
         .collect()
+}
+
+/// `context_limit` for one model from `custom_providers/<provider>.json`
+/// (works for both `custom_*` providers and named ones like `routerai`).
+pub fn model_context_limit(
+    custom_dir: &Path,
+    provider_name: &str,
+    model_name: &str,
+) -> Option<u64> {
+    get_custom_provider_models(custom_dir, provider_name)
+        .into_iter()
+        .find(|model| model.name == model_name)
+        .and_then(|model| model.context_limit)
 }
 
 #[cfg(test)]

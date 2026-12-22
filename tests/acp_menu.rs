@@ -25,6 +25,7 @@ fn custom(name: &str, context_limit: Option<u64>, supports_vision: bool) -> Cust
         name: name.into(),
         context_limit,
         supports_vision,
+        supports_reasoning: false,
     }
 }
 

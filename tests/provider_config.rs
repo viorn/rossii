@@ -3,7 +3,7 @@
 use rossii::provider_config::{
     ProviderInfo, add_model_to_custom_provider_json, current_provider_config,
     get_config_providers, get_custom_provider_models, get_discovered_custom_providers,
-    is_model_in_custom_provider_json,
+    is_model_in_custom_provider_json, model_context_limit,
 };
 use serde_json::{Value, json};
 
@@ -147,6 +147,7 @@ fn custom_provider_models_and_add_model_json() {
         "custom_localai",
         "new-model",
         Some(32_768),
+        Some(true),
         Some(true)
     ));
     // Second add is a no-op, and an existing model is not duplicated either.
@@ -155,12 +156,14 @@ fn custom_provider_models_and_add_model_json() {
         "custom_localai",
         "new-model",
         None,
+        None,
         None
     ));
     assert!(!add_model_to_custom_provider_json(
         &custom_dir,
         "custom_localai",
         "plain-model",
+        None,
         None,
         None
     ));
@@ -178,12 +181,14 @@ fn custom_provider_models_and_add_model_json() {
         .unwrap();
     assert_eq!(added["context_limit"], json!(32_768));
     assert_eq!(added["supports_vision"], json!(true));
+    assert_eq!(added["reasoning"], json!(true));
 
     // Default context limit is 128k when the API reported none.
     assert!(add_model_to_custom_provider_json(
         &custom_dir,
         "custom_localai",
         "anonymous-limit",
+        None,
         None,
         None
     ));
@@ -202,12 +207,51 @@ fn custom_provider_models_and_add_model_json() {
 }
 
 #[test]
+fn model_context_limit_reads_provider_json_by_name() {
+    let (_dir, _config_path, custom_dir) = setup();
+    write_provider(
+        &custom_dir,
+        "custom_localai.json",
+        json!({
+            "name": "custom_localai",
+            "models": [
+                {"name": "small-model", "context_limit": 65536},
+                {"name": "plain-model"},
+                {"name": "big-model", "context_limit": 262144}
+            ]
+        }),
+    );
+
+    assert_eq!(
+        model_context_limit(&custom_dir, "custom_localai", "big-model"),
+        Some(262144)
+    );
+    assert_eq!(
+        model_context_limit(&custom_dir, "custom_localai", "small-model"),
+        Some(65536)
+    );
+    assert_eq!(
+        model_context_limit(&custom_dir, "custom_localai", "plain-model"),
+        None
+    );
+    assert_eq!(
+        model_context_limit(&custom_dir, "custom_localai", "missing-model"),
+        None
+    );
+    assert_eq!(
+        model_context_limit(&custom_dir, "custom_absent", "big-model"),
+        None
+    );
+}
+
+#[test]
 fn add_model_returns_false_for_missing_file() {
     let (_dir, _config_path, custom_dir) = setup();
     assert!(!add_model_to_custom_provider_json(
         &custom_dir,
         "custom_absent",
         "model",
+        None,
         None,
         None
     ));

@@ -2663,3 +2663,377 @@ async fn fetch_models_lists_provider_models_and_adds_picked_to_custom_provider_j
 
     client.stop(Duration::from_millis(200)).await;
 }
+
+fn write_project_history(projects: &std::path::Path, cwd: &std::path::Path, json: &str) {
+    let path = rossii::project::project_meta_path(projects, cwd);
+    std::fs::write(path, json).unwrap();
+}
+
+#[tokio::test]
+async fn picker_menus_order_by_project_history() {
+    let work = tempfile::tempdir().unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let (_dir, path, log) = spawn_agent();
+    let cwd = work.path().to_string_lossy().into_owned();
+    write_project_history(
+        projects.path(),
+        work.path(),
+        r#"{"modelHistory":{"openai":["deepseek-v4-flash","gpt-5"],"anthropic":["claude-x"]},"providerHistory":["anthropic","openai"],"setHistory":[],"worktrees":{}}"#,
+    );
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = Arc::new(
+        ChatSession::new(client.clone(), app.clone())
+            .with_projects_dir(projects.path().to_path_buf()),
+    );
+    // The remembered pair wins over goose's default (openai/gpt-5) here:
+    // anthropic is the project's last provider even though the agent does not
+    // list claude-x in its model options.
+    session.connect(&cwd).await.unwrap();
+    assert!(
+        app.lock().unwrap().status_text().contains("anthropic/claude-x"),
+        "{}",
+        app.lock().unwrap().status_text()
+    );
+
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("/provider").await }
+    });
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    {
+        let a = app.lock().unwrap();
+        let menu = a.choice_menu().unwrap();
+        assert_eq!(menu.title(), "Select Provider");
+        let values: Vec<&str> = menu.matching().iter().map(|item| item.value.as_str()).collect();
+        assert_eq!(values, vec!["anthropic", "openai", "nomodel", "cancel"]);
+    }
+    session.answer_choice(None);
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("provider menu closes")
+        .unwrap();
+
+    // Switch back to openai so the model menu reads openai's history.
+    session.submit("/provider openai").await;
+    wait_for(|| app.lock().unwrap().status_text().contains("openai/")).await;
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("/model").await }
+    });
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    {
+        let a = app.lock().unwrap();
+        let menu = a.choice_menu().unwrap();
+        assert_eq!(menu.title(), "Select Model");
+        let values: Vec<&str> = menu.matching().iter().map(|item| item.value.as_str()).collect();
+        assert_eq!(
+            values,
+            vec!["deepseek-v4-flash", "gpt-5", "!fetch", "cancel"]
+        );
+    }
+    session.answer_choice(None);
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("model menu closes")
+        .unwrap();
+
+    client.stop(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn provider_switch_prefers_remembered_model_for_that_provider() {
+    let work = tempfile::tempdir().unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let (_dir, path, log) = spawn_agent();
+    let cwd = work.path().to_string_lossy().into_owned();
+    write_project_history(
+        projects.path(),
+        work.path(),
+        r#"{"modelHistory":{"openai":["gpt-5"],"anthropic":["deepseek-v4-flash"]},"providerHistory":["openai"],"setHistory":[],"worktrees":{}}"#,
+    );
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = Arc::new(
+        ChatSession::new(client.clone(), app.clone())
+            .with_projects_dir(projects.path().to_path_buf()),
+    );
+    session.connect(&cwd).await.unwrap();
+    assert!(app.lock().unwrap().status_text().contains("openai/gpt-5"));
+
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("/provider").await }
+    });
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    session.answer_choice(Some("anthropic".into()));
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("provider selection applies")
+        .unwrap();
+
+    assert!(
+        app.lock().unwrap().status_text().contains("anthropic/deepseek-v4-flash"),
+        "{}",
+        app.lock().unwrap().status_text()
+    );
+    let logged = read_log(&log);
+    assert!(
+        logged.iter().any(|m| m["method"] == "session/set_config_option"
+            && m["params"]["configId"] == "model"
+            && m["params"]["value"] == "deepseek-v4-flash"),
+        "{logged:?}"
+    );
+    let meta_path = rossii::project::project_meta_path(projects.path(), work.path());
+    let meta = rossii::project::read_project_meta(&meta_path).unwrap();
+    assert_eq!(
+        meta.model_history.get("anthropic").map(|list| list[0].as_str()),
+        Some("deepseek-v4-flash"),
+        "switching to the provider must not clobber its remembered model"
+    );
+
+    client.stop(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn startup_resume_applies_remembered_provider_and_model() {
+    let work = tempfile::tempdir().unwrap();
+    let db_dir = tempfile::tempdir().unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let db = db_dir.path().join("sessions.db");
+    let cwd = work.path().to_string_lossy().into_owned();
+    create_sessions_db(&db, &cwd);
+    write_project_history(
+        projects.path(),
+        work.path(),
+        r#"{"modelHistory":{"anthropic":["deepseek-v4-flash"]},"providerHistory":["anthropic"],"setHistory":[],"worktrees":{}}"#,
+    );
+    let (_dir, path, log) = spawn_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = Arc::new(
+        ChatSession::new(client.clone(), app.clone())
+            .with_sessions_db(db.clone())
+            .with_projects_dir(projects.path().to_path_buf()),
+    );
+    let id = session
+        .connect_with_mode(&cwd, StartupMode::ResumeLast)
+        .await
+        .unwrap();
+    assert_eq!(id, "s-old");
+    assert!(
+        app.lock().unwrap().status_text().contains("anthropic/deepseek-v4-flash"),
+        "{}",
+        app.lock().unwrap().status_text()
+    );
+    let logged = read_log(&log);
+    assert!(
+        logged.iter().any(|m| m["method"] == "session/load" && m["params"]["sessionId"] == "s-old"),
+        "{logged:?}"
+    );
+    assert!(
+        logged.iter().any(|m| m["method"] == "session/set_config_option"
+            && m["params"]["configId"] == "provider"
+            && m["params"]["value"] == "anthropic"),
+        "{logged:?}"
+    );
+    assert!(
+        logged.iter().any(|m| m["method"] == "session/set_config_option"
+            && m["params"]["configId"] == "model"
+            && m["params"]["value"] == "deepseek-v4-flash"),
+        "{logged:?}"
+    );
+
+    client.stop(Duration::from_millis(200)).await;
+}
+
+// ─── Context limit in the status bar ────────────────────────────────────────
+
+const AGENT_CONTEXT_LIMIT: &str = r#"
+import sys, json
+
+log = sys.argv[1]
+def send(msg):
+    sys.stdout.write(json.dumps(msg) + "\n")
+    sys.stdout.flush()
+
+def record(msg):
+    with open(log, "a") as f:
+        f.write(json.dumps(msg) + "\n")
+
+config_options = [
+    {"id": "provider", "name": "Provider", "currentValue": "custom_localai", "options": [
+        {"value": "custom_localai", "name": "localai"},
+    ]},
+    {"id": "model", "name": "Model", "currentValue": "old-model", "options": [
+        {"value": "old-model", "name": "old-model"},
+        {"value": "new-model", "name": "new-model"},
+    ]},
+]
+
+for line in sys.stdin:
+    msg = json.loads(line)
+    record(msg)
+    method = msg.get("method")
+    if method == "initialize":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {
+            "protocolVersion": 1,
+            "agentCapabilities": {},
+        }})
+    elif method == "session/new":
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {
+            "sessionId": "s1",
+            "configOptions": config_options,
+        }})
+        # goose sends session setup notifications after the response, with the
+        # context limit of the session's initial model.
+        send({"jsonrpc": "2.0", "method": "session/update", "params": {
+            "sessionId": "s1",
+            "update": {"sessionUpdate": "usage_update", "used": 0, "size": 65536},
+        }})
+    elif method == "session/set_config_option":
+        cid = msg["params"]["configId"]
+        val = msg["params"]["value"]
+        for option in config_options:
+            if option["id"] == cid:
+                option["currentValue"] = val
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {"configOptions": config_options}})
+    elif method in ("_goose/unstable/session/system-prompt/set",
+                    "_goose/unstable/session/extensions/list"):
+        send({"jsonrpc": "2.0", "id": msg["id"], "result": {"extensions": []}})
+"#;
+
+fn spawn_context_agent() -> (TempDir, String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let script_path = dir.path().join("agent.py");
+    let log_path = dir.path().join("requests.log");
+    std::fs::write(&script_path, AGENT_CONTEXT_LIMIT).unwrap();
+    (
+        dir,
+        script_path.to_string_lossy().into_owned(),
+        log_path.to_string_lossy().into_owned(),
+    )
+}
+
+fn write_context_provider(goose_dir: &std::path::Path) -> std::path::PathBuf {
+    let custom_dir = goose_dir.join("custom_providers");
+    std::fs::create_dir_all(&custom_dir).unwrap();
+    std::fs::write(
+        custom_dir.join("custom_localai.json"),
+        json!({
+            "name": "custom_localai",
+            "models": [
+                {"name": "old-model", "context_limit": 65536},
+                {"name": "new-model", "context_limit": 262144}
+            ]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let config = goose_dir.join("config.yaml");
+    std::fs::write(&config, "extensions: {}\n").unwrap();
+    config
+}
+
+#[tokio::test]
+async fn new_session_context_limit_matches_selected_model() {
+    let work = tempfile::tempdir().unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let goose_dir = tempfile::tempdir().unwrap();
+    let cwd = work.path().to_string_lossy().into_owned();
+    let goose_config = write_context_provider(goose_dir.path());
+    write_project_history(
+        projects.path(),
+        work.path(),
+        r#"{"modelHistory":{"custom_localai":["new-model"]},"providerHistory":["custom_localai"],"setHistory":[],"worktrees":{}}"#,
+    );
+    let (_dir, path, log) = spawn_context_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = ChatSession::new(client.clone(), app.clone())
+        .with_projects_dir(projects.path().to_path_buf())
+        .with_goose_config_path(goose_config);
+    session.connect(&cwd).await.unwrap();
+
+    let status = app.lock().unwrap().status_text();
+    assert!(status.contains("custom_localai/new-model"), "{status}");
+    assert!(status.contains("tokens 0/262144"), "{status}");
+    assert!(!status.contains("65536"), "{status}");
+
+    client.stop(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn new_session_hides_stale_context_limit_when_limit_is_unknown() {
+    let work = tempfile::tempdir().unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let goose_dir = tempfile::tempdir().unwrap();
+    let cwd = work.path().to_string_lossy().into_owned();
+    // Provider JSON knows only old-model; new-model's limit is unknown.
+    let custom_dir = goose_dir.path().join("custom_providers");
+    std::fs::create_dir_all(&custom_dir).unwrap();
+    std::fs::write(
+        custom_dir.join("custom_localai.json"),
+        json!({
+            "name": "custom_localai",
+            "models": [{"name": "old-model", "context_limit": 65536}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let goose_config = goose_dir.path().join("config.yaml");
+    std::fs::write(&goose_config, "extensions: {}\n").unwrap();
+    write_project_history(
+        projects.path(),
+        work.path(),
+        r#"{"modelHistory":{"custom_localai":["new-model"]},"providerHistory":["custom_localai"],"setHistory":[],"worktrees":{}}"#,
+    );
+    let (_dir, path, log) = spawn_context_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = ChatSession::new(client.clone(), app.clone())
+        .with_projects_dir(projects.path().to_path_buf())
+        .with_goose_config_path(goose_config);
+    session.connect(&cwd).await.unwrap();
+
+    let status = app.lock().unwrap().status_text();
+    assert!(status.contains("custom_localai/new-model"), "{status}");
+    assert!(!status.contains("65536"), "{status}");
+    assert!(!status.contains("tokens"), "{status}");
+
+    client.stop(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn model_switch_updates_status_context_limit() {
+    let work = tempfile::tempdir().unwrap();
+    let projects = tempfile::tempdir().unwrap();
+    let goose_dir = tempfile::tempdir().unwrap();
+    let cwd = work.path().to_string_lossy().into_owned();
+    let goose_config = write_context_provider(goose_dir.path());
+    write_project_history(
+        projects.path(),
+        work.path(),
+        r#"{"modelHistory":{"custom_localai":["old-model"]},"providerHistory":["custom_localai"],"setHistory":[],"worktrees":{}}"#,
+    );
+    let (_dir, path, log) = spawn_context_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = ChatSession::new(client.clone(), app.clone())
+        .with_projects_dir(projects.path().to_path_buf())
+        .with_goose_config_path(goose_config);
+    session.connect(&cwd).await.unwrap();
+    assert!(
+        app.lock().unwrap().status_text().contains("tokens 0/65536"),
+        "{}",
+        app.lock().unwrap().status_text()
+    );
+
+    session.submit("/model new-model").await;
+    let status = app.lock().unwrap().status_text();
+    assert!(status.contains("custom_localai/new-model"), "{status}");
+    assert!(status.contains("tokens 0/262144"), "{status}");
+    assert!(!status.contains("65536"), "{status}");
+
+    client.stop(Duration::from_millis(200)).await;
+}

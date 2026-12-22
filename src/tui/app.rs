@@ -16,6 +16,8 @@ use crate::tui::selection::{SelectionPoint, TextSelection};
 
 const SCROLL_PAGE: usize = 10;
 const SCROLL_WHEEL: usize = 3;
+/// Rows a chooser menu shows at once (also one page step for PageUp/PageDown).
+const CHOICE_MAX_ROWS: usize = 10;
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 /// Ticks (~120 ms each) the "Copied!" flash stays on screen — about a second,
 /// like the original `AltScreenFlashContainer` default.
@@ -169,10 +171,38 @@ impl ChoiceMenu {
         self.selected = 0;
     }
 
+    /// Append a pasted / burst-typed run of printable characters to the
+    /// filter (the bun SearchableList accepts a pasted run as filter text).
+    fn push_text(&mut self, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        self.filter.push_str(text);
+        self.selected = 0;
+    }
+
     fn backspace(&mut self) {
         if self.filter.pop().is_some() {
             self.selected = 0;
         }
+    }
+
+    /// PageUp/PageDown move by one visible page, clamped to the list bounds
+    /// (same as pi-tui's `getSelectPageIndex`).
+    fn select_page_prev(&mut self) {
+        let len = self.matching().len();
+        if len == 0 {
+            return;
+        }
+        self.selected = self.selected.saturating_sub(CHOICE_MAX_ROWS);
+    }
+
+    fn select_page_next(&mut self) {
+        let len = self.matching().len();
+        if len == 0 {
+            return;
+        }
+        self.selected = (self.selected + CHOICE_MAX_ROWS).min(len - 1);
     }
 }
 
@@ -471,7 +501,8 @@ impl ChatApp {
         format!("{}{}", self.cwd, title)
     }
 
-    pub fn status_text(&self) -> String {
+    /// Status bar pieces: provider/model, set label, token usage, speed.
+    pub fn status_parts(&self) -> Vec<String> {
         let mut parts = vec![format!("{}/{}", self.provider, self.model)];
         if let Some(label) = &self.set_label {
             parts.push(format!("set: {label}"));
@@ -483,7 +514,11 @@ impl ChatApp {
         if !speed.is_empty() {
             parts.push(speed);
         }
-        parts.join("  ")
+        parts
+    }
+
+    pub fn status_text(&self) -> String {
+        self.status_parts().join("  ")
     }
 
     pub fn loader_frame(&self) -> &'static str {
@@ -539,10 +574,23 @@ impl ChatApp {
     /// Insert pasted text (bracketed paste) into the composer as one block.
     /// Newlines become line breaks; a modal owns the keyboard and swallows it.
     pub fn handle_paste(&mut self, text: &str) {
-        if self.permission.is_some() || self.choice.is_some() {
+        if self.permission.is_some() {
             return;
         }
         let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+        if let Some(menu) = &mut self.choice {
+            // The bun SearchableList accepts a pasted run of printable text as
+            // filter input; control characters (a multi-line paste) are not
+            // printable and are ignored, exactly like its isPrintable() check.
+            let printable = !normalized.is_empty()
+                && !normalized
+                    .chars()
+                    .any(|ch| (ch as u32) < 0x20 || ch == '\u{7f}');
+            if printable {
+                menu.push_text(&normalized);
+            }
+            return;
+        }
         self.composer.insert_str(&normalized);
         self.refresh_menu();
     }
@@ -645,6 +693,21 @@ impl ChatApp {
                 Down => {
                     menu.select_next();
                     return AppAction::None;
+                }
+                PageUp => {
+                    menu.select_page_prev();
+                    return AppAction::None;
+                }
+                PageDown => {
+                    menu.select_page_next();
+                    return AppAction::None;
+                }
+                Char('x') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                    // Diagnostics fallback like the bun SearchableList: Ctrl+X
+                    // cancels the menu when Esc does not reach the terminal.
+                    self.choice = None;
+                    self.menu = None;
+                    return AppAction::Choice(None);
                 }
                 Enter => {
                     if menu.is_multi() {

@@ -66,6 +66,13 @@ pub enum ClickTarget {
     Tool { entry: usize, child: usize, tool: usize },
 }
 
+#[derive(Debug, Clone, Default)]
+struct UsageFields {
+    used: String,
+    size: String,
+    cost: String,
+}
+
 #[derive(Debug, Clone, Copy)]
 struct ToolLocation {
     entry: usize,
@@ -101,6 +108,7 @@ pub struct Transcript {
     tokens_per_sec: Option<f64>,
     speed_shown_at: i64,
     usage_part: String,
+    usage_fields: Option<UsageFields>,
 
     // Answer streaming
     pending_answer: String,
@@ -155,6 +163,7 @@ impl Transcript {
             tokens_per_sec: None,
             speed_shown_at: 0,
             usage_part: String::new(),
+            usage_fields: None,
             pending_answer: String::new(),
             current_message_id: None,
             answer_entry: None,
@@ -377,6 +386,32 @@ impl Transcript {
 
     pub fn usage_part(&self) -> &str {
         &self.usage_part
+    }
+
+    /// Replace the context limit shown in the usage part without touching the
+    /// used tokens or cost. Starts at `0 used` when no `usage_update` arrived.
+    pub fn set_usage_size(&mut self, size: u64) {
+        let fields = self.usage_fields.get_or_insert_with(|| UsageFields {
+            used: "0".into(),
+            size: String::new(),
+            cost: String::new(),
+        });
+        fields.size = size.to_string();
+        self.render_usage_part();
+    }
+
+    /// Drop the whole usage part (e.g. after a model switch whose limit is
+    /// unknown: the old number belongs to another model).
+    pub fn clear_usage(&mut self) {
+        self.usage_fields = None;
+        self.usage_part.clear();
+    }
+
+    fn render_usage_part(&mut self) {
+        self.usage_part = match &self.usage_fields {
+            Some(fields) => format!("tokens {}/{}{}", fields.used, fields.size, fields.cost),
+            None => String::new(),
+        };
     }
 
     pub fn pending_answer(&self) -> &str {
@@ -722,7 +757,7 @@ impl Transcript {
         self.current_thought = None;
         self.end_stream_burst();
         self.tokens_per_sec = None;
-        self.usage_part.clear();
+        self.clear_usage();
         self.answer_entry = None;
         self.answer_chars = 0;
         self.answer_elapsed_ms = None;
@@ -968,7 +1003,8 @@ impl Transcript {
                     .map(|v| v.to_string())
                     .unwrap_or_default();
                 let cost = format_cost(update.get("cost"));
-                self.usage_part = format!("tokens {used}/{size}{cost}");
+                self.usage_fields = Some(UsageFields { used, size, cost });
+                self.render_usage_part();
             }
             "session_info_update" => {
                 if let Some(title) = update.get("title").and_then(Value::as_str) {

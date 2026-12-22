@@ -134,6 +134,7 @@ fn response_parsing_extracts_limits_and_vision() {
             id: "a-model".into(),
             context_limit: Some(1_048_576),
             supports_vision: Some(true),
+            supports_reasoning: None,
         }
     );
     assert_eq!(by_id("m-model").supports_vision, Some(true));
@@ -226,4 +227,230 @@ async fn fetch_models_reports_connection_failure() {
     let provider = provider(&format!("http://{addr}/v1"), None, None);
     let error = fetch_models(&provider).await.unwrap_err();
     assert!(!error.is_empty(), "connection failure should be reported");
+}
+
+#[tokio::test]
+async fn fetch_models_follows_http_redirects() {
+    // Bun's fetch follows redirects; curl only does with --location, so a
+    // provider whose /v1/models redirects (http→https, trailing slash) has to
+    // resolve too.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            loop {
+                let Ok(read) = stream.read(&mut buffer) else {
+                    break;
+                };
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+                if request.windows(4).any(|window| window == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let first_line = String::from_utf8_lossy(&request)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            let response = if first_line.starts_with("GET /v1/models ") {
+                format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{addr}/v1/models/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            } else if first_line.starts_with("GET /v1/models/ ") {
+                let body = r#"{"data":[{"id":"redirected-model"}]}"#;
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            } else {
+                "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+            };
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    let provider = provider(&format!("http://{addr}/v1"), None, None);
+    let models = fetch_models(&provider).await.unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].id, "redirected-model");
+}
+
+#[test]
+fn localai_capabilities_add_context_vision_and_reasoning() {
+    let capabilities = r#"{"object":"list","data":[
+        {"id":"qwen4-35b-a3b-gsq-iq2s","object":"model",
+         "capabilities":["chat","vision","thinking"],
+         "input_modalities":["text","image"],"context_size":65536},
+        {"id":"plain-model","object":"model","capabilities":["chat"],
+         "input_modalities":["text"],"context_size":0}
+    ]}"#;
+    let parsed = parse_models_response(capabilities).unwrap();
+    let qwen = parsed.iter().find(|m| m.id == "qwen4-35b-a3b-gsq-iq2s").unwrap();
+    assert_eq!(qwen.context_limit, Some(65_536));
+    assert_eq!(qwen.supports_vision, Some(true));
+    assert_eq!(qwen.supports_reasoning, Some(true));
+    let plain = parsed.iter().find(|m| m.id == "plain-model").unwrap();
+    assert_eq!(plain.context_limit, None, "context_size 0 means unknown");
+    assert_eq!(plain.supports_vision, Some(false));
+    assert_eq!(plain.supports_reasoning, Some(false));
+}
+
+#[tokio::test]
+async fn fetch_models_merges_localai_capabilities_when_list_has_no_metadata() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&requests);
+    thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            loop {
+                let Ok(read) = stream.read(&mut buffer) else {
+                    break;
+                };
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+                if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request_text = String::from_utf8_lossy(&request).into_owned();
+            captured.lock().unwrap().push(request_text.clone());
+            let first_line = request_text.lines().next().unwrap_or("");
+            let body = if first_line.starts_with("GET /v1/models HTTP/1.1") {
+                r#"{"data":[{"id":"qwen4-35b-a3b-gsq-iq2s"},{"id":"other"}]}"#
+            } else if first_line.starts_with("GET /v1/models/capabilities HTTP/1.1") {
+                r#"{"data":[{"id":"qwen4-35b-a3b-gsq-iq2s","capabilities":["chat","vision","thinking"],"input_modalities":["text","image"],"context_size":65536}]}"#
+            } else {
+                ""
+            };
+            let status = if body.is_empty() { "404 Not Found" } else { "200 OK" };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    let provider = provider(&format!("http://{addr}/v1"), None, None);
+    let models = fetch_models(&provider).await.unwrap();
+    let qwen = models.iter().find(|m| m.id == "qwen4-35b-a3b-gsq-iq2s").unwrap();
+    assert_eq!(qwen.context_limit, Some(65_536));
+    assert_eq!(qwen.supports_vision, Some(true));
+    assert_eq!(qwen.supports_reasoning, Some(true));
+    let other = models.iter().find(|m| m.id == "other").unwrap();
+    assert_eq!(other.context_limit, None);
+    assert_eq!(other.supports_vision, None);
+    assert_eq!(other.supports_reasoning, None);
+    let requests = requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].starts_with("GET /v1/models/capabilities HTTP/1.1"));
+}
+
+#[tokio::test]
+async fn fetch_models_ignores_missing_capabilities_endpoint() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            loop {
+                let Ok(read) = stream.read(&mut buffer) else {
+                    break;
+                };
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+                if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let first_line = String::from_utf8_lossy(&request)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            let (status, body) = if first_line.starts_with("GET /v1/models HTTP/1.1") {
+                ("200 OK", r#"{"data":[{"id":"plain-model"}]}"#)
+            } else {
+                ("404 Not Found", r#"{"error":"not found"}"#)
+            };
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    let provider = provider(&format!("http://{addr}/v1"), None, None);
+    let models = fetch_models(&provider).await.unwrap();
+    assert_eq!(models.len(), 1);
+    assert_eq!(models[0].context_limit, None);
+}
+
+#[tokio::test]
+async fn fetch_models_skips_capabilities_when_list_already_reports_context() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let requests = Arc::new(Mutex::new(Vec::new()));
+    let captured = Arc::clone(&requests);
+    thread::spawn(move || {
+        loop {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut request = Vec::new();
+            let mut buffer = [0u8; 1024];
+            loop {
+                let Ok(read) = stream.read(&mut buffer) else {
+                    break;
+                };
+                if read == 0 {
+                    break;
+                }
+                request.extend_from_slice(&buffer[..read]);
+                if request.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let text = String::from_utf8_lossy(&request).into_owned();
+            captured.lock().unwrap().push(text.clone());
+            let first_line = text.lines().next().unwrap_or("");
+            let body = if first_line.starts_with("GET /v1/models HTTP/1.1") {
+                r#"{"data":[{"id":"a","context_limit":131072,"supports_vision":true},
+                           {"id":"b","context_length":65536,"supports_vision":false}]}"#
+            } else {
+                r#"{"data":[{"id":"a","context_size":999}]}"#
+            };
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(response.as_bytes());
+        }
+    });
+    let provider = provider(&format!("http://{addr}/v1"), None, None);
+    let models = fetch_models(&provider).await.unwrap();
+    assert_eq!(models.len(), 2);
+    assert_eq!(models[0].context_limit, Some(131_072));
+    assert_eq!(models[1].context_limit, Some(65_536));
+    assert_eq!(requests.lock().unwrap().len(), 1, "must not call capabilities");
 }

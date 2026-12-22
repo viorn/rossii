@@ -21,7 +21,7 @@ use crate::goose_extensions::list_goose_extensions;
 use crate::models::{ApiModelInfo, fetch_models};
 use crate::provider_config::{
     ProviderInfo, add_model_to_custom_provider_json, current_provider_config,
-    get_custom_provider_models, is_model_in_custom_provider_json,
+    get_custom_provider_models, is_model_in_custom_provider_json, model_context_limit,
 };
 use crate::rossii_config::{
     DEFAULT_PROFILE_SENTINEL, SessionSet, get_session_set, list_session_sets, resolve_config_dir,
@@ -267,6 +267,45 @@ fn first_model_option_value(options: &[Value]) -> Option<String> {
         .get("value")?
         .as_str()
         .map(str::to_string)
+}
+
+/// goose's `configOptions.model.options` entries, as the model menu sees them.
+fn goose_model_options(options: &[Value]) -> Vec<GooseModelOption> {
+    config_option(options, "model")
+        .and_then(|option| option.get("options"))
+        .and_then(Value::as_array)
+        .map(|entries| {
+            entries
+                .iter()
+                .filter_map(|entry| {
+                    let value = entry.get("value").and_then(Value::as_str)?;
+                    Some(GooseModelOption {
+                        value: value.to_string(),
+                        name: entry
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether goose's provider option still lists `provider`. A missing or empty
+/// option list is not treated as "absent": the agent may simply not report
+/// providers, and applying the remembered pair is still worth a try.
+fn provider_option_available(options: &[Value], provider: &str) -> bool {
+    let Some(entries) = config_option(options, "provider")
+        .and_then(|option| option.get("options"))
+        .and_then(Value::as_array)
+    else {
+        return true;
+    };
+    entries.is_empty()
+        || entries
+            .iter()
+            .any(|entry| entry.get("value").and_then(Value::as_str) == Some(provider))
 }
 
 fn option_choices(option: &Value) -> Vec<ChoiceItem> {
@@ -994,6 +1033,26 @@ impl ChatSession {
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(session_id.clone());
 
         let client: &dyn RequestClient = self.client.as_ref();
+        // A fresh `session/new` resolves goose's own default provider/model;
+        // this project's last picked pair wins, like the wizard does in TS.
+        if let Some(options) = response.get("configOptions").and_then(Value::as_array) {
+            if let Some(desired) = self.remembered_config(cwd).filter(|desired| {
+                desired
+                    .provider
+                    .as_deref()
+                    .map(|provider| provider_option_available(options, provider))
+                    .unwrap_or(false)
+            }) {
+                let current_config = SessionConfig {
+                    provider: option_value(&Value::Array(options.clone()), "provider"),
+                    model: option_value(&Value::Array(options.clone()), "model"),
+                    thinking_effort: None,
+                };
+                let outcome =
+                    apply_session_config(client, &session_id, &desired, &current_config).await;
+                self.apply_config_outcome(outcome, &current_config);
+            }
+        }
         if current.plan.exact_set {
             let warnings =
                 verify_session_extensions(client, &session_id, &current.plan.desired_extensions)
@@ -1012,6 +1071,27 @@ impl ChatSession {
         }
         self.wake.notify_one();
         Ok(session_id)
+    }
+
+    /// goose sends `usage_update` at session setup (with the session's initial
+    /// model) and after a turn; a provider/model switch sends only
+    /// `config_option_update`. Keep the status bar's max context in sync with
+    /// the model we applied: prefer the provider JSON's `context_limit`, and
+    /// drop the stale usage when the limit is unknown.
+    fn refresh_usage_context_limit(&self) {
+        let (provider, model) = {
+            let app = lock_app(&self.app);
+            (app.provider().to_string(), app.model().to_string())
+        };
+        let limit = model_context_limit(&self.goose_custom_providers_dir(), &provider, &model);
+        {
+            let mut app = lock_app(&self.app);
+            match limit {
+                Some(limit) if limit > 0 => app.transcript_mut().set_usage_size(limit),
+                _ => app.transcript_mut().clear_usage(),
+            }
+        }
+        self.wake.notify_one();
     }
 
     /// `session/load` for a startup resume/pick: no `session/new`, the
@@ -1068,6 +1148,24 @@ impl ChatSession {
                 }
                 app.transcript_mut().set_config_options(&options);
             }
+        }
+        // `session/load` keeps the pair stored in the session row; the
+        // project's last picked pair is re-applied over it, as in TS.
+        if let Some(desired) = self.remembered_config(cwd).filter(|desired| {
+            desired
+                .provider
+                .as_deref()
+                .map(|provider| provider_option_available(&options, provider))
+                .unwrap_or(false)
+        }) {
+            let current_config = SessionConfig {
+                provider: option_value(&Value::Array(options.clone()), "provider"),
+                model: option_value(&Value::Array(options.clone()), "model"),
+                thinking_effort: None,
+            };
+            let outcome =
+                apply_session_config(client, &target.id, &desired, &current_config).await;
+            self.apply_config_outcome(outcome, &current_config);
         }
         self.wake.notify_one();
         Ok(target.id.clone())
@@ -1674,25 +1772,7 @@ impl ChatSession {
                 app.model().to_string(),
             )
         };
-        let goose_options: Vec<GooseModelOption> = config_option(&options, "model")
-            .and_then(|option| option.get("options"))
-            .and_then(Value::as_array)
-            .map(|entries| {
-                entries
-                    .iter()
-                    .filter_map(|entry| {
-                        let value = entry.get("value").and_then(Value::as_str)?;
-                        Some(GooseModelOption {
-                            value: value.to_string(),
-                            name: entry
-                                .get("name")
-                                .and_then(Value::as_str)
-                                .map(str::to_string),
-                        })
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        let goose_options = goose_model_options(&options);
         // Only `custom_*` providers keep a JSON model list.
         let custom_models: Vec<CustomProviderModelOption> = if current_provider.starts_with("custom_") {
             get_custom_provider_models(&self.goose_custom_providers_dir(), &current_provider)
@@ -1924,11 +2004,16 @@ impl ChatSession {
                 app.transcript_mut().set_config_options(&options);
             }
         }
+        let before = SessionConfig {
+            provider: option_value(&Value::Array(options.clone()), "provider"),
+            model: option_value(&Value::Array(options.clone()), "model"),
+            thinking_effort: None,
+        };
         let desired = self.desired_current_config();
         let client: &dyn RequestClient = self.client.as_ref();
         let outcome =
             apply_session_config(client, &target.id, &desired, &SessionConfig::default()).await;
-        self.apply_config_outcome(outcome);
+        self.apply_config_outcome(outcome, &before);
         self.apply_resumed_extensions(&target.id, "switched session").await;
         self.wake.notify_one();
     }
@@ -2119,6 +2204,9 @@ impl ChatSession {
                         if model.supports_vision == Some(true) {
                             details.push("vision".into());
                         }
+                        if model.supports_reasoning == Some(true) {
+                            details.push("reasoning".into());
+                        }
                         ChoiceItem {
                             value: model.id.clone(),
                             label: model.id.clone(),
@@ -2155,19 +2243,23 @@ impl ChatSession {
                     &model.id,
                     Some(context_limit),
                     model.supports_vision,
+                    model.supports_reasoning,
                 ) {
-                    let vision = if model.supports_vision == Some(true) {
-                        ", supports_vision: true"
-                    } else {
-                        ""
-                    };
+                    let mut extra = String::new();
+                    if model.supports_vision == Some(true) {
+                        extra.push_str(", supports_vision: true");
+                    }
+                    if model.supports_reasoning == Some(true) {
+                        extra.push_str(", reasoning: true");
+                    }
                     self.notice_plain(&format!(
                         "⚙ Added \"{}\" to {} (context_limit: {}{})",
                         model.id,
                         provider.name,
                         format_number(context_limit),
-                        vision
+                        extra
                     ));
+                    self.refresh_usage_context_limit();
                 }
             }
         }
@@ -2259,6 +2351,25 @@ impl ChatSession {
         let cwd = lock_app(&self.app).cwd().to_string();
         let path = self.project_meta_path(&cwd)?;
         read_project_meta(&path)
+    }
+
+    /// The project's last used provider/model pair (`providerHistory[0]` and
+    /// `modelHistory[provider][0]`), the same pair the TS wizard/launcher
+    /// applies to a new or resumed session.
+    fn remembered_config(&self, cwd: &str) -> Option<SessionConfig> {
+        let path = self.project_meta_path(cwd)?;
+        let meta = read_project_meta(&path)?;
+        let provider = meta.provider_history.first()?.clone();
+        let model = meta
+            .model_history
+            .get(&provider)?
+            .first()?
+            .clone();
+        Some(SessionConfig {
+            provider: Some(provider),
+            model: Some(model),
+            thinking_effort: None,
+        })
     }
 
     fn persist_selection(&self) {
@@ -2544,10 +2655,15 @@ impl ChatSession {
                 app.transcript_mut().set_config_options(&options);
             }
         }
+        let before = SessionConfig {
+            provider: option_value(&Value::Array(options.clone()), "provider"),
+            model: option_value(&Value::Array(options.clone()), "model"),
+            thinking_effort: None,
+        };
         let client: &dyn RequestClient = self.client.as_ref();
         let outcome =
             apply_session_config(client, &session_id, &desired, &SessionConfig::default()).await;
-        self.apply_config_outcome(outcome);
+        self.apply_config_outcome(outcome, &before);
         let prompt = self.current_set_system_prompt();
         if let Err(error) = apply_system_prompt(client, &session_id, &prompt).await {
             self.notice_warning(&format!("System prompt not applied: {error}"));
@@ -2620,30 +2736,46 @@ impl ChatSession {
                 "─── Forked into a new session: {title} ({new_id}) ───"
             ));
         }
+        let before = SessionConfig {
+            provider: option_value(&Value::Array(options.clone()), "provider"),
+            model: option_value(&Value::Array(options.clone()), "model"),
+            thinking_effort: None,
+        };
         let outcome =
             apply_session_config(client, &new_id, &desired, &SessionConfig::default()).await;
-        self.apply_config_outcome(outcome);
+        self.apply_config_outcome(outcome, &before);
         self.apply_resumed_extensions(&new_id, "forked session").await;
         self.wake.notify_one();
     }
 
-    fn apply_config_outcome(&self, outcome: crate::acp::session_config::SessionConfigOutcome) {
-        let mut app = lock_app(&self.app);
-        if let Some(Value::Array(options)) = outcome.config_options.as_ref() {
-            app.transcript_mut().set_config_options(options);
+    fn apply_config_outcome(
+        &self,
+        outcome: crate::acp::session_config::SessionConfigOutcome,
+        before: &SessionConfig,
+    ) {
+        let changed = outcome.provider != before.provider || outcome.model != before.model;
+        let clean = outcome.warning.is_none();
+        {
+            let mut app = lock_app(&self.app);
+            if let Some(Value::Array(options)) = outcome.config_options.as_ref() {
+                app.transcript_mut().set_config_options(options);
+            }
+            if let Some(warning) = outcome.warning {
+                app.transcript_mut().notice(format!("⚠ {warning}"));
+                return;
+            }
+            let provider = outcome
+                .provider
+                .or_else(|| Some(app.provider().to_string()).filter(|value| !value.is_empty()));
+            let model = outcome
+                .model
+                .or_else(|| Some(app.model().to_string()).filter(|value| !value.is_empty()));
+            if let (Some(provider), Some(model)) = (provider, model) {
+                app.set_provider_model(&provider, &model);
+            }
         }
-        if let Some(warning) = outcome.warning {
-            app.transcript_mut().notice(format!("⚠ {warning}"));
-            return;
-        }
-        let provider = outcome
-            .provider
-            .or_else(|| Some(app.provider().to_string()).filter(|value| !value.is_empty()));
-        let model = outcome
-            .model
-            .or_else(|| Some(app.model().to_string()).filter(|value| !value.is_empty()));
-        if let (Some(provider), Some(model)) = (provider, model) {
-            app.set_provider_model(&provider, &model);
+        if changed && clean {
+            self.refresh_usage_context_limit();
         }
     }
 
@@ -2726,6 +2858,11 @@ impl ChatSession {
         };
         let client: &dyn RequestClient = self.client.as_ref();
         let outcome = apply_session_config(client, &session_id, &desired, &current).await;
+        let applied_provider = outcome
+            .applied
+            .iter()
+            .any(|step| step.config_id == "provider");
+        let applied_model = outcome.applied.iter().any(|step| step.config_id == "model");
         {
             let mut app = lock_app(&self.app);
             if let Some(Value::Array(options)) = outcome.config_options.as_ref() {
@@ -2769,6 +2906,9 @@ impl ChatSession {
             return;
         }
         if !matches!(change, ConfigChange::Provider) {
+            if applied_model {
+                self.refresh_usage_context_limit();
+            }
             self.persist_selection();
             return;
         }
@@ -2794,7 +2934,9 @@ impl ChatSession {
                 .filter(|value| !value.is_empty());
             (options, reported)
         };
-        let Some(first_model) = first_model_option_value(&options) else {
+        // goose reports no model list at all for the new provider: open the
+        // model picker so the user can pick or fetch one.
+        if first_model_option_value(&options).is_none() {
             {
                 let mut app = lock_app(&self.app);
                 app.set_provider_model(
@@ -2804,12 +2946,38 @@ impl ChatSession {
                 app.transcript_mut()
                     .notice(format!("⚙ Provider changed to {new_provider}"));
             }
+            if applied_provider {
+                self.refresh_usage_context_limit();
+            }
             self.persist_selection();
             // Boxed because provider change -> picker -> fetch -> apply model
             // -> apply_config_change forms an async recursion cycle.
             Box::pin(self.show_model_menu()).await;
             return;
+        }
+
+        // Prefer the model this project last used with the new provider, like
+        // the wizard's model step does; fall back to goose's first option.
+        let goose_models = goose_model_options(&options);
+        let custom_models: Vec<CustomProviderModelOption> = if new_provider.starts_with("custom_") {
+            get_custom_provider_models(&self.goose_custom_providers_dir(), &new_provider)
+        } else {
+            Vec::new()
         };
+        let available: Vec<String> = merge_model_options(&goose_models, &custom_models)
+            .into_iter()
+            .map(|item| item.value)
+            .collect();
+        let history = self
+            .read_project_meta()
+            .and_then(|meta| meta.model_history.get(&new_provider).cloned())
+            .unwrap_or_default();
+        let chosen_model = history
+            .iter()
+            .find(|model| available.iter().any(|value| value == *model))
+            .cloned()
+            .or_else(|| first_model_option_value(&options))
+            .unwrap_or_default();
 
         let current_after_provider = SessionConfig {
             provider: Some(new_provider.clone()),
@@ -2821,7 +2989,7 @@ impl ChatSession {
             &session_id,
             &SessionConfig {
                 provider: Some(new_provider.clone()),
-                model: Some(first_model.clone()),
+                model: Some(chosen_model.clone()),
                 thinking_effort: None,
             },
             &current_after_provider,
@@ -2843,13 +3011,20 @@ impl ChatSession {
                 app.transcript_mut()
                     .notice(format!("⚙ Provider changed to {new_provider}"));
                 app.transcript_mut().notice(format!("⚠ {warning}"));
+                drop(app);
+                if applied_provider {
+                    self.refresh_usage_context_limit();
+                }
                 return;
             }
-            let model = model_outcome.model.unwrap_or(first_model);
+            let model = model_outcome.model.unwrap_or(chosen_model);
             app.set_provider_model(&new_provider, &model);
             app.transcript_mut().notice(format!(
                 "⚙ Provider changed to {new_provider}, model: {model}"
             ));
+        }
+        if applied_provider || !model_outcome.applied.is_empty() {
+            self.refresh_usage_context_limit();
         }
         self.persist_selection();
     }

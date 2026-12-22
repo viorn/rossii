@@ -676,6 +676,40 @@ fn usage_update_formats_tokens_and_cost() {
 }
 
 #[test]
+fn usage_size_can_be_replaced_without_losing_used_and_cost() {
+    let mut t = transcript();
+    send(
+        &mut t,
+        json!({
+            "sessionUpdate": "usage_update",
+            "used": 1200,
+            "size": 65536,
+            "cost": {"amount": 0.0123, "currency": "USD"}
+        }),
+    );
+    t.set_usage_size(262144);
+    assert_eq!(t.usage_part(), "tokens 1200/262144 · $0.0123");
+}
+
+#[test]
+fn usage_size_without_prior_usage_shows_zero_used() {
+    let mut t = transcript();
+    t.set_usage_size(200000);
+    assert_eq!(t.usage_part(), "tokens 0/200000");
+}
+
+#[test]
+fn clear_usage_removes_usage_part() {
+    let mut t = transcript();
+    send(
+        &mut t,
+        json!({"sessionUpdate": "usage_update", "used": 5, "size": 10}),
+    );
+    t.clear_usage();
+    assert_eq!(t.usage_part(), "");
+}
+
+#[test]
 fn loader_phase_follows_turn_progress_and_cancelling_wins() {
     let mut t = transcript();
     // Not busy: phase updates are ignored.

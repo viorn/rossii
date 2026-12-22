@@ -361,6 +361,7 @@ fn choice_lines(app: &ChatApp, width: usize) -> Vec<String> {
     lines.push(truncate_to_width(&search_line, width, "…"));
     let items = menu.matching();
     if items.is_empty() {
+        lines.push(truncate_to_width("  No matches", width, "…"));
         return lines;
     }
     let height = items.len().min(CHOICE_MAX_ROWS);
@@ -386,6 +387,15 @@ fn choice_lines(app: &ChatApp, width: usize) -> Vec<String> {
         let raw = format!("{marker}{checkbox}{}{description}", item.label);
         lines.push(truncate_to_width(&raw, width, "…"));
     }
+    // Scroll position when the list does not fit (same shape as pi-tui's
+    // SelectList, which prints `  (selected/total)` below the window).
+    if items.len() > height {
+        lines.push(truncate_to_width(
+            &format!("  ({}/{})", selected + 1, items.len()),
+            width,
+            "…",
+        ));
+    }
     lines
 }
 
@@ -399,9 +409,49 @@ struct ScreenAreas {
     status: Rect,
 }
 
+/// Pack the status pieces into as many rows as `width` needs, so narrow
+/// terminals wrap instead of cutting the right-hand information off. A piece
+/// wider than the whole row is ellipsized rather than hard-clipped.
+fn status_lines(app: &ChatApp, width: usize) -> Vec<String> {
+    if width == 0 {
+        return vec![String::new()];
+    }
+    let mut lines = Vec::new();
+    let mut current = String::new();
+    let mut current_width = 0usize;
+    for part in app.status_parts() {
+        let part = truncate_to_width(&part, width, "…");
+        let part_width = display_width(&part);
+        if current.is_empty() {
+            current = part;
+            current_width = part_width;
+        } else if current_width + 2 + part_width <= width {
+            current.push_str("  ");
+            current.push_str(&part);
+            current_width += 2 + part_width;
+        } else {
+            lines.push(current);
+            current = part;
+            current_width = part_width;
+        }
+    }
+    if !current.is_empty() {
+        lines.push(current);
+    }
+    if lines.is_empty() {
+        lines.push(String::new());
+    }
+    lines
+}
+
 /// Modals float over the transcript: the chat layout below is unaffected, so
 /// opening a menu never shrinks or shifts the visible history.
-fn layout_areas(area: Rect, loader_height: u16, composer_height: u16) -> ScreenAreas {
+fn layout_areas(
+    area: Rect,
+    loader_height: u16,
+    composer_height: u16,
+    status_height: u16,
+) -> ScreenAreas {
     let constraints = vec![
         Constraint::Length(1),
         Constraint::Min(0),
@@ -409,7 +459,7 @@ fn layout_areas(area: Rect, loader_height: u16, composer_height: u16) -> ScreenA
         Constraint::Length(1),
         Constraint::Length(composer_height),
         Constraint::Length(1),
-        Constraint::Length(1),
+        Constraint::Length(status_height),
     ];
     let chunks = Layout::vertical(constraints).split(area);
     ScreenAreas {
@@ -428,6 +478,7 @@ fn compute_layout(area: Rect, app: &ChatApp) -> ScreenAreas {
         area,
         app.loader_text().is_some() as u16,
         app.composer().lines().len().max(1) as u16,
+        status_lines(app, area.width as usize).len() as u16,
     )
 }
 
@@ -695,10 +746,12 @@ pub fn render_app(frame: &mut Frame, area: Rect, app: &ChatApp) {
     let overlays = overlay_lines(app, area.width as usize);
     let composer_rows = wrap_composer_lines(app.composer().lines(), area.width as usize);
     let composer_height = composer_rows.len().max(1);
+    let status_rows = status_lines(app, area.width as usize);
     let layout = layout_areas(
         area,
         loader.is_some() as u16,
         composer_height as u16,
+        status_rows.len() as u16,
     );
     let header_area = layout.header;
     let transcript_area = layout.transcript;
@@ -778,13 +831,8 @@ pub fn render_app(frame: &mut Frame, area: Rect, app: &ChatApp) {
         HINT_ACCENT,
     );
 
-    // Status line: muted (port of `renderStatus`).
-    draw_colored_lines(
-        frame,
-        status_area,
-        &[app.status_text()],
-        MUTED,
-    );
+    // Status line: muted (port of `renderStatus`), wrapped on narrow widths.
+    draw_colored_lines(frame, status_area, &status_rows, MUTED);
 
     // Cursor inside the composer (mapped through the word wrap)
     let (cursor_line, cursor_col) = app.composer().cursor();

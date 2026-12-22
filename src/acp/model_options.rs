@@ -25,6 +25,7 @@ pub struct CustomProviderModelOption {
     pub name: String,
     pub context_limit: Option<u64>,
     pub supports_vision: bool,
+    pub supports_reasoning: bool,
 }
 
 /// goose's options first — their order and labels are goose's business — then
@@ -45,6 +46,9 @@ pub fn merge_model_options(
         }
         if model.supports_vision {
             details.push("vision".into());
+        }
+        if model.supports_reasoning {
+            details.push("reasoning".into());
         }
         extras.push(ModelMenuItem {
             value: model.name.clone(),

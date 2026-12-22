@@ -605,3 +605,70 @@ fn a_trailing_backslash_then_enter_adds_a_newline_instead_of_submitting() {
         "Enter without a trailing backslash still sends"
     );
 }
+
+#[test]
+fn pasting_into_a_choice_menu_filters_it_like_typed_text() {
+    use rossii::tui::app::{ChoiceItem, ChoiceMenu};
+    let mut chat = app();
+    chat.set_choice_menu(Some(ChoiceMenu::new(
+        "Models from provider",
+        vec![
+            ChoiceItem { value: "ornith-1.5-35b".into(), label: "ornith-1.5-35b".into(), description: None },
+            ChoiceItem { value: "qwen4-35b-a3b-iq2s".into(), label: "qwen4-35b-a3b-iq2s".into(), description: None },
+            ChoiceItem { value: "deepseek-v4-flash".into(), label: "deepseek-v4-flash".into(), description: None },
+        ],
+    )));
+    // A pasted printable run narrows the list (bun SearchableList does the same).
+    chat.handle_paste("qwen4-35b-a3b-iq2s");
+    assert_eq!(chat.choice_menu().unwrap().filter(), "qwen4-35b-a3b-iq2s");
+    assert_eq!(chat.choice_menu().unwrap().matching().len(), 1);
+    assert_eq!(chat.composer().text(), "", "paste never leaks into the composer");
+
+    // Backspace edits the filter as if it had been typed.
+    chat.handle_key(key(KeyCode::Backspace));
+    assert_eq!(chat.choice_menu().unwrap().filter(), "qwen4-35b-a3b-iq2");
+
+    // A multi-line paste contains control characters: ignored, filter stays.
+    chat.handle_paste("line1\nline2");
+    assert_eq!(chat.choice_menu().unwrap().filter(), "qwen4-35b-a3b-iq2");
+    assert_eq!(chat.composer().text(), "");
+}
+
+#[test]
+fn choice_menu_page_keys_move_by_a_page_and_clamp() {
+    use rossii::tui::app::{ChoiceItem, ChoiceMenu};
+    let mut chat = app();
+    let items: Vec<ChoiceItem> = (0..25)
+        .map(|index| ChoiceItem {
+            value: format!("m{index}"),
+            label: format!("model {index}"),
+            description: None,
+        })
+        .collect();
+    chat.set_choice_menu(Some(ChoiceMenu::new("Select Model", items)));
+    assert_eq!(chat.choice_menu().unwrap().selected(), 0);
+    chat.handle_key(key(KeyCode::PageDown));
+    assert_eq!(chat.choice_menu().unwrap().selected(), 10);
+    chat.handle_key(key(KeyCode::PageDown));
+    assert_eq!(chat.choice_menu().unwrap().selected(), 20);
+    chat.handle_key(key(KeyCode::PageDown));
+    assert_eq!(chat.choice_menu().unwrap().selected(), 24, "clamped to the last item");
+    chat.handle_key(key(KeyCode::PageUp));
+    assert_eq!(chat.choice_menu().unwrap().selected(), 14);
+    chat.handle_key(key(KeyCode::PageUp));
+    assert_eq!(chat.choice_menu().unwrap().selected(), 4);
+    chat.handle_key(key(KeyCode::PageUp));
+    assert_eq!(chat.choice_menu().unwrap().selected(), 0, "clamped to the first item");
+}
+
+#[test]
+fn ctrl_x_cancels_an_open_choice_menu() {
+    use rossii::tui::app::{ChoiceItem, ChoiceMenu};
+    let mut chat = app();
+    chat.set_choice_menu(Some(ChoiceMenu::new(
+        "Select Model",
+        vec![ChoiceItem { value: "a".into(), label: "A".into(), description: None }],
+    )));
+    assert_eq!(chat.handle_key(ctrl('x')), AppAction::Choice(None));
+    assert!(chat.choice_menu().is_none());
+}

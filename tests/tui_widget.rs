@@ -264,6 +264,10 @@ fn renders_choice_menu_overlay_with_filter() {
     assert!(lines.iter().any(|line| line.contains("▶ Model 0 — current")), "{lines:?}");
     assert!(lines.iter().any(|line| line.contains("Model 9")), "{lines:?}");
     assert!(!lines.iter().any(|line| line.contains("Model 10")), "window shows 10 rows: {lines:?}");
+    assert!(
+        lines.iter().any(|line| line.contains("(1/12)")),
+        "scroll position shows the hidden entries: {lines:?}"
+    );
 
     type_text(&mut app, "model-11");
     let (lines, _) = render(&app, 80, 20);
@@ -992,4 +996,68 @@ fn placeholder_is_muted_and_hints_are_cyan() {
         })
         .expect("composer border row");
     assert_eq!(buf[(area.left(), border_row)].fg, Color::Cyan);
+}
+
+#[test]
+fn narrow_status_bar_wraps_all_parts_instead_of_cutting_them() {
+    let mut app = ChatApp::new(BlockMode::Closed);
+    app.set_provider_model("openrouter", "qwen/qwen3.6-flash");
+    app.set_set_label(Some("work"));
+    app.transcript_mut().handle_session_update(&json!({
+        "update": {
+            "sessionUpdate": "usage_update",
+            "used": 1200,
+            "size": 200000,
+            "cost": {"amount": 0.0123, "currency": "USD"}
+        }
+    }));
+    app.transcript_mut().set_now(0);
+    app.transcript_mut().set_busy(true);
+    app.transcript_mut().handle_session_update(&json!({"update": {
+        "sessionUpdate": "agent_message_chunk",
+        "messageId": "m1",
+        "content": {"type": "text", "text": &"a".repeat(360)}
+    }}));
+    app.transcript_mut().set_now(1_000);
+    app.transcript_mut().handle_session_update(&json!({"update": {
+        "sessionUpdate": "agent_message_chunk",
+        "messageId": "m1",
+        "content": {"type": "text", "text": &"b".repeat(360)}
+    }}));
+
+    let (lines, _) = render(&app, 48, 12);
+    assert!(
+        lines.iter().all(|line| {
+            unicode_width::UnicodeWidthStr::width(line.as_str()) <= 48
+        }),
+        "no line may overflow the terminal: {lines:?}"
+    );
+    let status_rows = &lines[lines.len() - 2..];
+    assert_eq!(
+        status_rows[0],
+        "openrouter/qwen/qwen3.6-flash  set: work",
+        "{status_rows:?}"
+    );
+    assert_eq!(
+        status_rows[1],
+        "tokens 1200/200000 · $0.0123  ⚡ ~200 tok/s",
+        "{status_rows:?}"
+    );
+}
+
+#[test]
+fn very_narrow_status_bar_ellipsizes_an_oversized_part() {
+    let mut app = ChatApp::new(BlockMode::Closed);
+    app.set_provider_model("custom_kodikrouter", "deepseek/deepseek-v4.1-flash-1017");
+
+    let (lines, _) = render(&app, 20, 10);
+    assert!(
+        lines.iter().all(|line| {
+            unicode_width::UnicodeWidthStr::width(line.as_str()) <= 20
+        }),
+        "no line may overflow: {lines:?}"
+    );
+    let status = lines.last().unwrap();
+    assert!(status.starts_with("custom_kodikrouter"), "{status:?}");
+    assert!(status.ends_with('…'), "oversized part must be elided: {status:?}");
 }
