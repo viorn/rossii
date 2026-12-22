@@ -151,6 +151,19 @@ fn split_sgr_mouse_sequence_is_reassembled_instead_of_typed() {
 }
 
 #[test]
+fn shift_wheel_mouse_sequence_keeps_modifier() {
+    let mut input = raw_buffer();
+    let events = input.feed(b"\x1b[<68;20;5M", Instant::now());
+    assert_eq!(events.len(), 1, "{events:?}");
+    let mouse = mouse_of(&events[0]);
+    assert_eq!(mouse.kind, MouseEventKind::ScrollUp);
+    assert!(
+        mouse.modifiers.contains(KeyModifiers::SHIFT),
+        "Shift bit is preserved: {mouse:?}"
+    );
+}
+
+#[test]
 fn lone_escape_flushes_after_the_escape_timeout() {
     let mut input = raw_buffer();
     let t = Instant::now();

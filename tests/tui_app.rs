@@ -315,6 +315,36 @@ fn scroll_settings_control_wheel_and_page_steps() {
 }
 
 #[test]
+fn shift_wheel_multiplies_the_scroll_step() {
+    let mut app = app();
+    assert_eq!(app.scroll_shift_multiplier(), 3);
+
+    app.set_scroll_wheel_lines(1);
+    app.scroll_by_wheel_with_shift(true, true);
+    assert_eq!(app.scroll_from_bottom(), 3, "default ×3");
+    app.scroll_by_wheel_with_shift(false, true);
+    assert_eq!(app.scroll_from_bottom(), 0);
+
+    app.set_scroll_shift_multiplier(5);
+    app.set_scroll_wheel_lines(2);
+    app.scroll_by_wheel_with_shift(true, true);
+    assert_eq!(app.scroll_from_bottom(), 10, "×5 of a 2-line wheel step");
+    app.scroll_by_wheel_with_shift(false, true);
+    assert_eq!(app.scroll_from_bottom(), 0);
+
+    // Without the modifier the plain wheel step is unchanged.
+    app.scroll_by_wheel(true);
+    assert_eq!(app.scroll_from_bottom(), 2);
+    app.scroll_by_wheel_with_shift(true, false);
+    assert_eq!(app.scroll_from_bottom(), 4);
+
+    app.set_scroll_shift_multiplier(0);
+    assert_eq!(app.scroll_shift_multiplier(), 1, "clamped low");
+    app.set_scroll_shift_multiplier(50);
+    assert_eq!(app.scroll_shift_multiplier(), 10, "clamped high");
+}
+
+#[test]
 fn header_and_status_lines_carry_session_context() {
     let mut app = app();
     app.set_set_label(Some("work"));

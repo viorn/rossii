@@ -83,6 +83,13 @@ fn thought_modes_follow_block_mode() {
     block.set_finished();
     assert!(block.is_expanded());
 
+    // open-without-tools: thoughts behave like open (stays expanded).
+    let mut block = ThoughtBlock::new(BlockMode::OpenWithoutTools);
+    block.append("r");
+    assert!(block.is_expanded());
+    block.set_finished();
+    assert!(block.is_expanded());
+
     // done: hidden while streaming, revealed on finish.
     let mut block = ThoughtBlock::new(BlockMode::Done);
     block.append("r");
@@ -104,6 +111,7 @@ fn thought_manual_toggle_outranks_every_mode() {
     for mode in [
         BlockMode::Live,
         BlockMode::Open,
+        BlockMode::OpenWithoutTools,
         BlockMode::Done,
         BlockMode::Closed,
     ] {
@@ -245,6 +253,7 @@ fn tool_modes_follow_block_mode() {
     for mode in [
         BlockMode::Live,
         BlockMode::Open,
+        BlockMode::OpenWithoutTools,
         BlockMode::Done,
         BlockMode::Closed,
     ] {
@@ -259,6 +268,14 @@ fn tool_modes_follow_block_mode() {
         let resting = mode == BlockMode::Open || mode == BlockMode::Done;
         assert_eq!(block.is_expanded(), resting, "{mode:?}: resting state");
     }
+
+    // A manual expand still wins over the mode's collapsed leaf.
+    let mut manual = ToolCallBlock::new(BlockMode::OpenWithoutTools);
+    manual.set_title("test_tool");
+    manual.set_status("completed");
+    manual.set_expanded(true);
+    manual.set_finished();
+    assert!(manual.is_expanded(), "manual expand sticks");
 }
 
 #[test]
@@ -346,13 +363,15 @@ fn tools_group_expand_toggle_and_modes() {
     for mode in [
         BlockMode::Live,
         BlockMode::Open,
+        BlockMode::OpenWithoutTools,
         BlockMode::Done,
         BlockMode::Closed,
     ] {
         let mut group = ToolsGroup::new(mode);
         group.add_child(tool_block("shell", "in_progress"));
         group.set_finished();
-        let resting = mode == BlockMode::Open || mode == BlockMode::Done;
+        let resting =
+            matches!(mode, BlockMode::Open | BlockMode::OpenWithoutTools | BlockMode::Done);
         assert_eq!(group.is_expanded(), resting, "{mode:?}: resting state");
 
         let mut manual = ToolsGroup::new(mode);
@@ -420,6 +439,10 @@ fn working_group_modes_and_manual_toggle() {
     let mut open = WorkingGroup::new(BlockMode::Open);
     open.set_finished();
     assert!(open.is_expanded());
+
+    let mut open_without_tools = WorkingGroup::new(BlockMode::OpenWithoutTools);
+    open_without_tools.set_finished();
+    assert!(open_without_tools.is_expanded());
 
     let mut done = WorkingGroup::new(BlockMode::Done);
     assert!(!done.is_expanded());

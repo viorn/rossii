@@ -231,6 +231,34 @@ fn collapsed_tools_group_hides_children_and_fits_narrow() {
     }
 }
 
+#[test]
+fn open_without_tools_keeps_tool_bodies_collapsed() {
+    let mut work = WorkingGroup::new(BlockMode::OpenWithoutTools);
+    let mut thought = ThoughtBlock::new(BlockMode::OpenWithoutTools);
+    thought.append("visible thought");
+    work.add_child(WorkingChild::Thought(thought));
+
+    let mut group = ToolsGroup::new(BlockMode::OpenWithoutTools);
+    let mut leaf = ToolCallBlock::new(BlockMode::OpenWithoutTools);
+    leaf.set_title("shell · ls");
+    leaf.set_status("completed");
+    leaf.set_content("tool output");
+    leaf.set_finished();
+    group.add_child(leaf);
+    group.set_finished();
+    work.add_child(WorkingChild::Tools(group));
+    work.set_finished();
+
+    let lines = render_working_group(&work, 100, 1);
+    let body = lines.join("\n");
+    assert!(lines[0].contains("▾ Working"), "{body}");
+    assert!(body.contains("visible thought"), "thought expanded: {body}");
+    assert!(body.contains("Tools · 1"), "tools group visible: {body}");
+    assert!(body.contains("shell"), "tool bar visible: {body}");
+    assert!(body.contains("click to expand"), "tool leaf collapsed: {body}");
+    assert!(!body.contains("tool output"), "tool body hidden: {body}");
+}
+
 // ─── WorkingGroup ───────────────────────────────────────────────────────────
 
 #[test]

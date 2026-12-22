@@ -5,7 +5,9 @@
 //! `is_expanded()`. Automatic expanded/collapsed state follows
 //! `ROSSII_ACP_BLOCKS`; a manual toggle outranks the mode.
 
-use crate::acp::block_mode::{BlockMode, ends_expanded, starts_expanded};
+use crate::acp::block_mode::{
+    BlockMode, ends_expanded, starts_expanded, tool_ends_expanded, tool_starts_expanded,
+};
 use crate::util::format_char_count;
 
 /// Status icon mapping — the icon carries the status, the bar never repeats it.
@@ -228,7 +230,7 @@ impl ToolCallBlock {
             text: String::new(),
             chars: 0,
             finished: false,
-            expanded: starts_expanded(mode),
+            expanded: tool_starts_expanded(mode),
             user_toggled: false,
         }
     }
@@ -264,7 +266,7 @@ impl ToolCallBlock {
     pub fn set_finished(&mut self) {
         self.finished = true;
         if !self.user_toggled {
-            self.expanded = ends_expanded(self.mode);
+            self.expanded = tool_ends_expanded(self.mode);
         }
     }
 

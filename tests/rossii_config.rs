@@ -234,12 +234,13 @@ fn settings_defaults_and_reading() {
     assert!(defaults.acp_steer);
     assert_eq!(defaults.acp_blocks, None);
     assert_eq!(defaults.scroll_wheel_lines, 1);
+    assert_eq!(defaults.scroll_shift_multiplier, 3);
     assert_eq!(defaults.scroll_page, ScrollPage::Page);
     assert_eq!(read_rossii_settings(&path), defaults);
 
     std::fs::write(
         &path,
-        r#"{"default_mode":"worktree","tool_call_label_enrichment":false,"acp_blocks":"live","acp_steer":false,"scroll_wheel_lines":3,"scroll_page":10}"#,
+        r#"{"default_mode":"worktree","tool_call_label_enrichment":false,"acp_blocks":"live","acp_steer":false,"scroll_wheel_lines":3,"scroll_shift_multiplier":5,"scroll_page":10}"#,
     )
     .unwrap();
     assert_eq!(
@@ -249,16 +250,20 @@ fn settings_defaults_and_reading() {
             acp_blocks: Some("live".into()),
             acp_steer: false,
             scroll_wheel_lines: 3,
+            scroll_shift_multiplier: 5,
             scroll_page: ScrollPage::Lines(10),
         }
     );
     std::fs::write(&path, r#"{"scroll_page":"page"}"#).unwrap();
     assert_eq!(read_rossii_settings(&path).scroll_page, ScrollPage::Page);
     // Out-of-range wheel values clamp; a bad page value falls back to a page.
-    std::fs::write(&path, r#"{"scroll_wheel_lines":0,"scroll_page":"nope"}"#).unwrap();
+    std::fs::write(&path, r#"{"scroll_wheel_lines":0,"scroll_shift_multiplier":0,"scroll_page":"nope"}"#).unwrap();
     let clamped = read_rossii_settings(&path);
     assert_eq!(clamped.scroll_wheel_lines, 1);
+    assert_eq!(clamped.scroll_shift_multiplier, 1);
     assert_eq!(clamped.scroll_page, ScrollPage::Page);
+    std::fs::write(&path, r#"{"scroll_shift_multiplier":99}"#).unwrap();
+    assert_eq!(read_rossii_settings(&path).scroll_shift_multiplier, 10);
 
     // Corrupt file or wrong value types fall back to the defaults.
     std::fs::write(&path, "{oops").unwrap();

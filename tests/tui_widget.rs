@@ -382,6 +382,73 @@ fn wheel_scrolls_exactly_one_line_per_notch() {
 }
 
 #[test]
+fn shift_wheel_scrolls_faster() {
+    use crossterm::event::{MouseEvent, MouseEventKind};
+    use ratatui::layout::Rect;
+    use rossii::tui::widget::{MouseOutcome, handle_mouse};
+
+    let mut app = ChatApp::new(BlockMode::Closed);
+    app.set_provider_model("p", "m");
+    let text: String = (0..30)
+        .map(|i| format!("line-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.transcript_mut()
+        .handle_session_update(&json!({"update": {
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "m1",
+            "content": {"type": "text", "text": text}
+        }}));
+    render(&app, 40, 10);
+    let area = Rect::new(0, 0, 40, 10);
+    let wheel = |kind, modifiers| MouseEvent {
+        kind,
+        column: 10,
+        row: 3,
+        modifiers,
+    };
+
+    assert_eq!(
+        handle_mouse(
+            &mut app,
+            area,
+            wheel(MouseEventKind::ScrollUp, KeyModifiers::SHIFT)
+        ),
+        MouseOutcome::Handled
+    );
+    assert_eq!(app.scroll_from_bottom(), 3, "Shift+wheel defaults to ×3");
+    handle_mouse(
+        &mut app,
+        area,
+        wheel(MouseEventKind::ScrollDown, KeyModifiers::SHIFT),
+    );
+    assert_eq!(app.scroll_from_bottom(), 0);
+
+    app.set_scroll_wheel_lines(2);
+    app.set_scroll_shift_multiplier(5);
+    handle_mouse(
+        &mut app,
+        area,
+        wheel(MouseEventKind::ScrollUp, KeyModifiers::SHIFT),
+    );
+    assert_eq!(app.scroll_from_bottom(), 10, "×5 of a 2-line wheel step");
+    handle_mouse(
+        &mut app,
+        area,
+        wheel(MouseEventKind::ScrollDown, KeyModifiers::SHIFT),
+    );
+    assert_eq!(app.scroll_from_bottom(), 0);
+
+    // Shift alone decides the multiplier; plain wheel keeps its step.
+    handle_mouse(
+        &mut app,
+        area,
+        wheel(MouseEventKind::ScrollUp, KeyModifiers::NONE),
+    );
+    assert_eq!(app.scroll_from_bottom(), 2);
+}
+
+#[test]
 fn renders_permission_prompt_above_the_composer() {
     use rossii::acp::handlers::{PermissionOption, PermissionPrompt};
     let mut app = ChatApp::new(BlockMode::Closed);
@@ -1245,4 +1312,30 @@ fn very_narrow_status_bar_ellipsizes_an_oversized_part() {
     let status = lines.last().unwrap();
     assert!(status.starts_with("custom_kodikrouter"), "{status:?}");
     assert!(status.ends_with('…'), "oversized part must be elided: {status:?}");
+}
+
+#[test]
+fn tree_connectors_keep_the_default_colour_not_the_body_colour() {
+    use ratatui::style::Color;
+
+    let mut app = ChatApp::new(BlockMode::Open);
+    app.set_provider_model("openai", "gpt-5");
+    for update in [
+        json!({"sessionUpdate": "user_message_chunk", "messageId": "u1", "content": {"type": "text", "text": "question"}}),
+        json!({"sessionUpdate": "agent_thought_chunk", "content": {"type": "text", "text": "reasoning body"}}),
+        json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "shell · ls", "status": "completed", "rawInput": {"command": "ls"}}),
+    ] {
+        app.transcript_mut()
+            .handle_session_update(&json!({"update": update}));
+    }
+    let buf = buffer_of(&app, 80, 12);
+    let (bx, by) = find_cell(&buf, "reasoning body");
+    assert_eq!(buf[(bx, by)].fg, Color::Indexed(248), "thought text keeps its body colour");
+    let (px, py) = find_cell(&buf, "│");
+    assert_eq!(
+        buf[(px, py)].fg,
+        Color::Reset,
+        "tree pipe on the body line stays uncoloured instead of wearing the body colour"
+    );
+    assert_eq!(py, by, "the pipe is on the same continuation line as the body");
 }

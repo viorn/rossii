@@ -127,12 +127,14 @@ pub struct RossiiSettings {
     /// Ask goose for LLM-generated tool titles / chain summaries
     /// (`clientCapabilities._meta.goose.toolCallLabelEnrichment`).
     pub tool_call_label_enrichment: bool,
-    /// Raw block-mode setting (`live`/`open`/`done`/`closed`), when saved.
+    /// Raw block-mode setting (`live`/`open`/`open-without-tools`/`done`/`closed`), when saved.
     pub acp_blocks: Option<String>,
     /// Steer a running turn with Enter.
     pub acp_steer: bool,
     /// Transcript lines moved by one mouse-wheel notch (1–10).
     pub scroll_wheel_lines: usize,
+    /// Multiplier applied to the wheel step while Shift is held (1–10).
+    pub scroll_shift_multiplier: usize,
     /// PageUp/PageDown step: viewport minus overlap or fixed lines.
     pub scroll_page: ScrollPage,
 }
@@ -144,6 +146,7 @@ impl Default for RossiiSettings {
             acp_blocks: None,
             acp_steer: true,
             scroll_wheel_lines: 1,
+            scroll_shift_multiplier: 3,
             scroll_page: ScrollPage::Page,
         }
     }
@@ -182,6 +185,11 @@ pub fn read_rossii_settings(path: &Path) -> RossiiSettings {
             .and_then(Value::as_u64)
             .map(|lines| lines.clamp(1, 10) as usize)
             .unwrap_or(defaults.scroll_wheel_lines),
+        scroll_shift_multiplier: object
+            .get("scroll_shift_multiplier")
+            .and_then(Value::as_u64)
+            .map(|multiplier| multiplier.clamp(1, 10) as usize)
+            .unwrap_or(defaults.scroll_shift_multiplier),
         scroll_page: match object.get("scroll_page") {
             Some(Value::String(value)) if value.eq_ignore_ascii_case("page") => ScrollPage::Page,
             Some(Value::Number(number)) => number

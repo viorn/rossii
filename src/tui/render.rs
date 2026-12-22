@@ -41,6 +41,10 @@ pub struct RenderedLine {
     pub kind: LineKind,
     /// Display-cell style spans from markdown inline formatting.
     pub spans: Vec<MdSpan>,
+    /// Display width of the leading tree connectors (`  ├─ ` / `  │  `).
+    /// They are chrome, not body text, so the ratatui layer leaves them
+    /// uncoloured on thought/tool body lines.
+    pub tree_prefix: usize,
 }
 
 fn lines_with_kind(lines: Vec<String>, kind: LineKind) -> Vec<RenderedLine> {
@@ -51,6 +55,7 @@ fn lines_with_kind(lines: Vec<String>, kind: LineKind) -> Vec<RenderedLine> {
             target: None,
             kind,
             spans: Vec::new(),
+            tree_prefix: 0,
         })
         .collect()
 }
@@ -227,6 +232,7 @@ fn markdown_lines(
             target,
             kind,
             spans: shift_spans(line.spans, offset, None),
+            tree_prefix: 0,
         })
         .collect()
 }
@@ -256,6 +262,7 @@ fn push_tree_child(
             target: line.target,
             kind: line.kind,
             spans: shift_spans(line.spans, prefix_width_actual, clip),
+            tree_prefix: prefix_width_actual + line.tree_prefix,
         });
     }
 }
@@ -279,6 +286,7 @@ fn render_thought_block_lines(
         target,
         kind: LineKind::Plain,
         spans: Vec::new(),
+        tree_prefix: 0,
     }];
     if block.is_expanded() && !block.text().is_empty() {
         lines.extend(markdown_lines(
@@ -312,6 +320,7 @@ fn render_tool_block_lines(
         target,
         kind: LineKind::Plain,
         spans: Vec::new(),
+        tree_prefix: 0,
     }];
 
     if let Some(detail) = block.detail_text() {
@@ -340,6 +349,7 @@ fn render_tool_block_lines(
                     target,
                     kind: LineKind::Plain,
                     spans: Vec::new(),
+                    tree_prefix: 0,
                 });
             }
         }
@@ -381,6 +391,7 @@ fn render_tools_group_lines(
         target: bar_target,
         kind: LineKind::Plain,
         spans: Vec::new(),
+        tree_prefix: 0,
     }];
     if !group.is_expanded() {
         return lines;
@@ -429,6 +440,7 @@ fn render_working_group_lines(
         target: bar_target,
         kind: LineKind::Plain,
         spans: Vec::new(),
+        tree_prefix: 0,
     }];
     if !group.is_expanded() {
         return lines;
@@ -503,6 +515,7 @@ fn render_answer(label: &str, text: &str, width: usize) -> Vec<RenderedLine> {
         target: None,
         kind: LineKind::Plain,
         spans: Vec::new(),
+        tree_prefix: 0,
     }];
     if !text.is_empty() {
         lines.extend(markdown_lines(

@@ -24,6 +24,8 @@ const PAGE_SCROLL_OVERLAP: usize = 4;
 /// Default lines per mouse-wheel notch. The original `pi-tui` alt-screen
 /// defaults `wheelScrollLines` to 1 (and the app does not override it).
 const DEFAULT_SCROLL_WHEEL: usize = 1;
+/// Default multiplier for Shift+wheel scrolling.
+const DEFAULT_SCROLL_SHIFT_MULTIPLIER: usize = 3;
 /// Rows a chooser menu shows at once (also one page step for PageUp/PageDown).
 const CHOICE_MAX_ROWS: usize = 10;
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -273,6 +275,8 @@ pub struct ChatApp {
     scroll_from_bottom: Cell<usize>,
     /// Lines moved by one mouse-wheel notch (configurable in Settings).
     scroll_wheel_lines: usize,
+    /// Multiplier applied to the wheel step while Shift is held.
+    scroll_shift_multiplier: usize,
     /// PageUp/PageDown step (configurable in Settings).
     scroll_page: ScrollPage,
     exit_armed: bool,
@@ -313,6 +317,7 @@ impl ChatApp {
             menu: None,
             scroll_from_bottom: Cell::new(0),
             scroll_wheel_lines: DEFAULT_SCROLL_WHEEL,
+            scroll_shift_multiplier: DEFAULT_SCROLL_SHIFT_MULTIPLIER,
             scroll_page: ScrollPage::Page,
             exit_armed: false,
             provider: String::new(),
@@ -362,12 +367,20 @@ impl ChatApp {
         self.scroll_wheel_lines
     }
 
+    pub fn scroll_shift_multiplier(&self) -> usize {
+        self.scroll_shift_multiplier
+    }
+
     pub fn scroll_page(&self) -> ScrollPage {
         self.scroll_page
     }
 
     pub fn set_scroll_wheel_lines(&mut self, lines: usize) {
         self.scroll_wheel_lines = lines.clamp(1, 10);
+    }
+
+    pub fn set_scroll_shift_multiplier(&mut self, multiplier: usize) {
+        self.scroll_shift_multiplier = multiplier.clamp(1, 10);
     }
 
     pub fn set_scroll_page(&mut self, page: ScrollPage) {
@@ -718,7 +731,18 @@ impl ChatApp {
 
     /// Mouse wheel scroll over the transcript.
     pub fn scroll_by_wheel(&mut self, up: bool) {
-        let lines = self.scroll_wheel_lines.max(1);
+        self.scroll_by_wheel_with_shift(up, false);
+    }
+
+    /// Mouse wheel scroll with an optional Shift modifier: Shift multiplies
+    /// the normal wheel step by `scroll_shift_multiplier`.
+    pub fn scroll_by_wheel_with_shift(&mut self, up: bool, shift: bool) {
+        let base = self.scroll_wheel_lines.max(1);
+        let lines = if shift {
+            base.saturating_mul(self.scroll_shift_multiplier.max(1))
+        } else {
+            base
+        };
         if up {
             self.scroll_up(lines);
         } else {

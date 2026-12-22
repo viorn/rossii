@@ -11,6 +11,7 @@ fn line(text: &str) -> RenderedLine {
         target: None,
         kind: rossii::tui::render::LineKind::Plain,
         spans: Vec::new(),
+        tree_prefix: 0,
     }
 }
 

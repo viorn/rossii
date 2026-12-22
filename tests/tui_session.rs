@@ -3545,7 +3545,7 @@ async fn settings_menu_edits_local_settings_and_persists() {
         let values: Vec<String> = menu.matching().iter().map(|i| i.value.clone()).collect();
         assert_eq!(
             values,
-            vec!["tool_labels", "blocks", "steer", "wheel", "page", "cancel"]
+            vec!["tool_labels", "blocks", "steer", "wheel", "shift_wheel", "page", "cancel"]
         );
         let labels = menu.matching().into_iter().find(|i| i.value == "tool_labels").unwrap();
         assert!(labels.label.contains("on"), "{labels:?}");
@@ -3553,6 +3553,8 @@ async fn settings_menu_edits_local_settings_and_persists() {
         assert!(steer.label.contains("on"), "{steer:?}");
         let wheel = menu.matching().into_iter().find(|i| i.value == "wheel").unwrap();
         assert!(wheel.label.contains("1 line"), "{wheel:?}");
+        let shift = menu.matching().into_iter().find(|i| i.value == "shift_wheel").unwrap();
+        assert!(shift.label.contains("3×"), "{shift:?}");
         let page = menu.matching().into_iter().find(|i| i.value == "page").unwrap();
         assert!(page.label.contains("page"), "{page:?}");
     }
@@ -3607,12 +3609,26 @@ async fn settings_menu_edits_local_settings_and_persists() {
             .unwrap_or(false)
     })
     .await;
-    session.answer_choice(Some("open".into()));
+    {
+        let a = app.lock().unwrap();
+        let values: Vec<String> = a
+            .choice_menu()
+            .unwrap()
+            .matching()
+            .iter()
+            .map(|item| item.value.clone())
+            .collect();
+        assert!(
+            values.contains(&"open-without-tools".to_string()),
+            "{values:?}"
+        );
+    }
+    session.answer_choice(Some("open-without-tools".into()));
     tokio::time::timeout(Duration::from_secs(3), submitter)
         .await
         .expect("block mode saved")
         .unwrap();
-    assert_eq!(read_config()["acp_blocks"], "open");
+    assert_eq!(read_config()["acp_blocks"], "open-without-tools");
 
     let submitter = tokio::spawn({
         let session = session.clone();
@@ -3685,6 +3701,48 @@ async fn settings_menu_edits_local_settings_and_persists() {
     assert_eq!(app.lock().unwrap().scroll_wheel_lines(), 3);
     assert!(has_notice(&app, "Wheel step: 3 lines"), "{:?}", notice_texts(&app));
 
+    // Shift+wheel multiplier: applies immediately and persists.
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("/settings").await }
+    });
+    wait_for(|| {
+        app.lock()
+            .unwrap()
+            .choice_menu()
+            .map(|menu| menu.title() == "Settings")
+            .unwrap_or(false)
+    })
+    .await;
+    session.answer_choice(Some("shift_wheel".into()));
+    wait_for(|| {
+        app.lock()
+            .unwrap()
+            .choice_menu()
+            .map(|menu| menu.title() == "Shift+wheel")
+            .unwrap_or(false)
+    })
+    .await;
+    {
+        let a = app.lock().unwrap();
+        let values: Vec<String> = a
+            .choice_menu()
+            .unwrap()
+            .matching()
+            .iter()
+            .map(|item| item.value.clone())
+            .collect();
+        assert_eq!(values, vec!["3", "5", "cancel"]);
+    }
+    session.answer_choice(Some("5".into()));
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("shift wheel step saved")
+        .unwrap();
+    assert_eq!(read_config()["scroll_shift_multiplier"], 5);
+    assert_eq!(app.lock().unwrap().scroll_shift_multiplier(), 5);
+    assert!(has_notice(&app, "Shift+wheel: 5×"), "{:?}", notice_texts(&app));
+
     // Page step: whole page (default) or fixed lines; applies immediately.
     let submitter = tokio::spawn({
         let session = session.clone();
@@ -3727,7 +3785,7 @@ async fn scroll_settings_are_applied_on_connect() {
     let config_dir = tempfile::tempdir().unwrap();
     std::fs::write(
         config_dir.path().join("config.json"),
-        r#"{"scroll_wheel_lines":2,"scroll_page":20}"#,
+        r#"{"scroll_wheel_lines":2,"scroll_shift_multiplier":5,"scroll_page":20}"#,
     )
     .unwrap();
     let (_dir, path, log) = spawn_agent();
@@ -3739,6 +3797,7 @@ async fn scroll_settings_are_applied_on_connect() {
 
     let a = app.lock().unwrap();
     assert_eq!(a.scroll_wheel_lines(), 2);
+    assert_eq!(a.scroll_shift_multiplier(), 5);
     assert_eq!(
         a.scroll_page(),
         rossii::rossii_config::ScrollPage::Lines(20)

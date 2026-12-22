@@ -729,6 +729,7 @@ impl ChatSession {
             // config.json on connect (the Settings menu updates it live too).
             let settings = read_rossii_settings(&self.config_path());
             app.set_scroll_wheel_lines(settings.scroll_wheel_lines);
+            app.set_scroll_shift_multiplier(settings.scroll_shift_multiplier);
             app.set_scroll_page(settings.scroll_page);
         }
         let tool_labels = resolve_tool_label_enrichment(&self.config_path(), &ProcessEnv);
@@ -1805,6 +1806,7 @@ impl ChatSession {
         let steer = resolve_acp_steer(&config_path, &env);
         let scroll = read_rossii_settings(&config_path);
         let wheel = scroll.scroll_wheel_lines;
+        let shift_multiplier = scroll.scroll_shift_multiplier;
         let page = scroll.scroll_page;
         let source = |name: &str, hint: &str| -> Option<String> {
             match env.var_name(name) {
@@ -1824,7 +1826,10 @@ impl ChatSession {
             ChoiceItem {
                 value: "blocks".into(),
                 label: format!("Block mode — {}", blocks.as_str()),
-                description: source("ACP_BLOCKS", "live / open / done / closed (restart to apply)"),
+                description: source(
+                    "ACP_BLOCKS",
+                    "live / open / open-without-tools / done / closed (restart to apply)",
+                ),
             },
             ChoiceItem {
                 value: "steer".into(),
@@ -1835,6 +1840,11 @@ impl ChatSession {
                 value: "wheel".into(),
                 label: format!("Wheel step — {}", lines_label(wheel)),
                 description: Some("lines per mouse wheel notch".into()),
+            },
+            ChoiceItem {
+                value: "shift_wheel".into(),
+                label: format!("Shift+wheel — {shift_multiplier}×"),
+                description: Some("multiplier for Shift+wheel scroll".into()),
             },
             ChoiceItem {
                 value: "page".into(),
@@ -1874,7 +1884,7 @@ impl ChatSession {
                 }
             }
             "blocks" => {
-                let items = ["live", "open", "done", "closed"]
+                let items = ["live", "open", "open-without-tools", "done", "closed"]
                     .into_iter()
                     .map(|mode| ChoiceItem {
                         value: mode.to_string(),
@@ -1946,6 +1956,40 @@ impl ChatSession {
                             } else {
                                 self.notice_warning(
                                     "⚠ Could not write config.json — wheel step left unchanged.",
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            "shift_wheel" => {
+                let items = [3usize, 5]
+                    .into_iter()
+                    .map(|multiplier| ChoiceItem {
+                        value: multiplier.to_string(),
+                        label: format!("{multiplier}×"),
+                        description: (multiplier == shift_multiplier)
+                            .then(|| "current".to_string()),
+                    })
+                    .chain(std::iter::once(ChoiceItem {
+                        value: "cancel".into(),
+                        label: "Cancel".into(),
+                        description: None,
+                    }))
+                    .collect();
+                if let Some(pick) = self.choose("Shift+wheel", items).await {
+                    if pick != "cancel" {
+                        if let Ok(multiplier) = pick.parse::<usize>() {
+                            if write_rossii_setting(
+                                &config_path,
+                                "scroll_shift_multiplier",
+                                json!(multiplier),
+                            ) {
+                                lock_app(&self.app).set_scroll_shift_multiplier(multiplier);
+                                self.notice_plain(&format!("⚙ Shift+wheel: {multiplier}×"));
+                            } else {
+                                self.notice_warning(
+                                    "⚠ Could not write config.json — Shift+wheel left unchanged.",
                                 );
                             }
                         }

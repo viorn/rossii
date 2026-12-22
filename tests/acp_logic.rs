@@ -2,6 +2,7 @@
 
 use rossii::acp::block_mode::{
     BLOCK_MODE_ENV, BlockMode, DEFAULT_BLOCK_MODE, ends_expanded, parse_block_mode, starts_expanded,
+    tool_ends_expanded, tool_starts_expanded,
 };
 use rossii::acp::session_meta::{NewSessionMetaOptions, new_session_meta};
 use rossii::acp::slash_commands::{
@@ -240,9 +241,9 @@ fn plan_steer_rules() {
 
 #[test]
 fn block_mode_defaults() {
-    assert_eq!(DEFAULT_BLOCK_MODE, BlockMode::Closed);
-    assert_eq!(parse_block_mode(None).mode, BlockMode::Closed);
-    assert_eq!(parse_block_mode(Some("")).mode, BlockMode::Closed);
+    assert_eq!(DEFAULT_BLOCK_MODE, BlockMode::OpenWithoutTools);
+    assert_eq!(parse_block_mode(None).mode, BlockMode::OpenWithoutTools);
+    assert_eq!(parse_block_mode(Some("")).mode, BlockMode::OpenWithoutTools);
     assert!(parse_block_mode(Some("   ")).invalid.is_none());
 }
 
@@ -251,6 +252,7 @@ fn block_mode_names_digits_aliases() {
     for (word, mode) in [
         ("live", BlockMode::Live),
         ("open", BlockMode::Open),
+        ("open-without-tools", BlockMode::OpenWithoutTools),
         ("done", BlockMode::Done),
         ("closed", BlockMode::Closed),
     ] {
@@ -270,6 +272,7 @@ fn block_mode_names_digits_aliases() {
         assert_eq!(resolved.mode, mode);
         assert!(resolved.invalid.is_none());
     }
+    assert_eq!(parse_block_mode(Some("  OPEN-WITHOUT-TOOLS ")).mode, BlockMode::OpenWithoutTools);
     assert_eq!(parse_block_mode(Some("expanded")).mode, BlockMode::Open);
     assert_eq!(parse_block_mode(Some("finished")).mode, BlockMode::Done);
     assert_eq!(parse_block_mode(Some("collapsed")).mode, BlockMode::Closed);
@@ -283,6 +286,8 @@ fn block_mode_typo_warns_and_falls_back() {
     assert!(warning.contains(BLOCK_MODE_ENV));
     assert!(warning.contains("opne"));
     assert!(warning.contains("closed"));
+    assert!(warning.contains("open-without-tools"));
+    assert!(warning.ends_with("— using open-without-tools"));
 
     assert_eq!(parse_block_mode(Some("5")).mode, DEFAULT_BLOCK_MODE);
     assert!(parse_block_mode(Some("5")).invalid.is_some());
@@ -294,16 +299,23 @@ fn block_mode_predicates() {
     let modes = [
         BlockMode::Live,
         BlockMode::Open,
+        BlockMode::OpenWithoutTools,
         BlockMode::Done,
         BlockMode::Closed,
     ];
     let starts: Vec<bool> = modes.iter().copied().map(starts_expanded).collect();
     let ends: Vec<bool> = modes.iter().copied().map(ends_expanded).collect();
-    assert_eq!(starts, vec![true, true, false, false]);
-    assert_eq!(ends, vec![false, true, true, false]);
-    for mode in [BlockMode::Open, BlockMode::Closed] {
+    assert_eq!(starts, vec![true, true, true, false, false]);
+    assert_eq!(ends, vec![false, true, true, true, false]);
+    for mode in [BlockMode::Open, BlockMode::OpenWithoutTools, BlockMode::Closed] {
         assert_eq!(starts_expanded(mode), ends_expanded(mode));
     }
+
+    // Individual tool calls stay collapsed in open-without-tools.
+    let tool_starts: Vec<bool> = modes.iter().copied().map(tool_starts_expanded).collect();
+    let tool_ends: Vec<bool> = modes.iter().copied().map(tool_ends_expanded).collect();
+    assert_eq!(tool_starts, vec![true, true, false, false, false]);
+    assert_eq!(tool_ends, vec![false, true, false, true, false]);
 }
 
 // ─── token_speed ────────────────────────────────────────────────────────────

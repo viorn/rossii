@@ -1,7 +1,7 @@
 //! Ratatui layer: paints `ChatApp` state onto a terminal frame using the
 //! width-aware plain-text renderer from `tui::render`.
 
-use crossterm::event::{MouseButton, MouseEvent, MouseEventKind};
+use crossterm::event::{KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
@@ -75,6 +75,9 @@ fn line_overrides(line: &RenderedLine) -> Vec<(usize, usize, Style)> {
     let text = &line.text;
     let hint_style = Style::default().fg(HINT_ACCENT);
     let mut ranges = Vec::new();
+    if line.tree_prefix > 0 {
+        ranges.push((0, line.tree_prefix, Style::default()));
+    }
     for hint in COLLAPSE_HINTS {
         for (index, matched) in text.match_indices(hint) {
             let start = display_width(&text[..index]);
@@ -600,11 +603,17 @@ fn selection_point(
 pub fn handle_mouse(app: &mut ChatApp, area: Rect, event: MouseEvent) -> MouseOutcome {
     match event.kind {
         MouseEventKind::ScrollUp => {
-            app.scroll_by_wheel(true);
+            app.scroll_by_wheel_with_shift(
+                true,
+                event.modifiers.contains(KeyModifiers::SHIFT),
+            );
             MouseOutcome::Handled
         }
         MouseEventKind::ScrollDown => {
-            app.scroll_by_wheel(false);
+            app.scroll_by_wheel_with_shift(
+                false,
+                event.modifiers.contains(KeyModifiers::SHIFT),
+            );
             MouseOutcome::Handled
         }
         MouseEventKind::Down(MouseButton::Left) => {
