@@ -1,14 +1,14 @@
 //! `rossii` — ACP chat client for goose (TUI on ratatui + crossterm).
 
+use std::collections::VecDeque;
 use std::io::Stdout;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crossterm::cursor::{Hide, Show};
 use crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste,
-    EnableMouseCapture, Event, KeyEventKind,
+    DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, Event, KeyEventKind,
 };
 use crossterm::execute;
 use crossterm::terminal::{EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode};
@@ -21,12 +21,59 @@ use rossii::acp::{AcpClient, AcpClientOptions};
 use rossii::cli::startup_mode_from_args;
 use rossii::tui::app::{AppAction, ChatApp};
 use rossii::tui::editor::{external_editor_command, run_external_editor};
-use rossii::tui::input::coalesce_burst;
+use rossii::tui::input::{InputBuffer, coalesce_burst};
+
 use rossii::tui::session::ChatSession;
 use rossii::tui::selection::osc52_copy_sequence;
 use rossii::tui::widget::{MouseOutcome, handle_mouse, render_app};
 use rossii::rossii_config::{resolve_acp_blocks, rossii_paths};
 use rossii::util::ProcessEnv;
+
+/// Mouse modes matching pi-tui's alt-screen setup: clicks, drags (button
+/// motion) and SGR coordinates. No 1003 all-motion reporting and no rxvt 1015:
+/// hover events would flood an SSH connection, and every extra sequence is one
+/// more chance to be split across reads.
+const ENABLE_MOUSE: &[u8] = b"\x1b[?1000h\x1b[?1002h\x1b[?1006h";
+/// Restore sequence written on exit and from the panic hook; it also clears
+/// 1003/1015 in case an earlier run or another program left them enabled.
+const RESTORE_TERMINAL: &[u8] =
+    b"\x1b[?2004l\x1b[?1004l\x1b[?1006l\x1b[?1015l\x1b[?1003l\x1b[?1002l\x1b[?1000l\x1b[?1049l\x1b[?25h";
+
+static TERMINAL_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+fn write_stdout_raw(bytes: &[u8]) {
+    unsafe {
+        libc::write(1, bytes.as_ptr() as *const libc::c_void, bytes.len());
+    }
+}
+
+fn restore_terminal() {
+    if TERMINAL_ACTIVE.swap(false, Ordering::SeqCst) {
+        let _ = disable_raw_mode();
+        write_stdout_raw(RESTORE_TERMINAL);
+    }
+}
+
+/// Restores alt screen, raw mode and mouse/paste modes on normal return and
+/// on panic (an abort or kill -9 still leaves the terminal to the emulator).
+struct TerminalGuard;
+
+impl TerminalGuard {
+    fn activate() -> Self {
+        TERMINAL_ACTIVE.store(true, Ordering::SeqCst);
+        Self
+    }
+
+    fn restore(&mut self) {
+        restore_terminal();
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        restore_terminal();
+    }
+}
 
 fn lock_app(app: &Mutex<ChatApp>) -> MutexGuard<'_, ChatApp> {
     app.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -41,6 +88,14 @@ async fn main() {
 }
 
 async fn run() -> Result<(), Box<dyn std::error::Error>> {
+    let main_thread = std::thread::current().id();
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if std::thread::current().id() == main_thread {
+            restore_terminal();
+        }
+        default_hook(info);
+    }));
     let startup_mode = startup_mode_from_args(std::env::args().skip(1));
     let cwd = std::env::current_dir()?;
     let cwd_label = cwd.to_string_lossy().into_owned();
@@ -74,27 +129,21 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let session = Arc::new(ChatSession::new(client.clone(), app.clone()));
     let notifier = session.notifier();
 
-    enable_raw_mode()?;
+    let mut guard = TerminalGuard::activate();
     execute!(
         std::io::stdout(),
         EnterAlternateScreen,
-        EnableMouseCapture,
         EnableBracketedPaste,
         Hide
     )?;
+    enable_raw_mode()?;
+    write_stdout_raw(ENABLE_MOUSE);
     let backend = CrosstermBackend::new(std::io::stdout());
     let mut terminal = Terminal::new(backend)?;
 
     let loop_result = event_loop(&mut terminal, &session, &app, &notifier, &cwd_label, startup_mode).await;
 
-    let _ = disable_raw_mode();
-    let _ = execute!(
-        std::io::stdout(),
-        DisableBracketedPaste,
-        DisableMouseCapture,
-        LeaveAlternateScreen,
-        Show
-    );
+    guard.restore();
     let _ = terminal.show_cursor();
     session.client().stop(Duration::from_millis(500)).await;
 
@@ -115,7 +164,64 @@ fn copy_to_clipboard(text: &str) {
 /// decides a key burst is over. Same-chunk events are available instantly;
 /// the small window also covers a paste split across tty reads (>1024 bytes)
 /// without merging human key presses (auto-repeat is ~30 ms).
-const BURST_GAP: Duration = Duration::from_millis(2);
+const READ_CHUNK: usize = 4096;
+
+enum StdinRead {
+    Bytes(usize),
+    Empty,
+    Eof,
+}
+
+/// Wait up to `timeout_ms` for the tty to become readable.
+fn poll_stdin(timeout_ms: i32) -> bool {
+    let mut descriptor = libc::pollfd {
+        fd: 0,
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let result = unsafe { libc::poll(&mut descriptor, 1, timeout_ms) };
+    result > 0 && (descriptor.revents & (libc::POLLIN | libc::POLLHUP)) != 0
+}
+
+fn read_stdin(buffer: &mut [u8]) -> StdinRead {
+    loop {
+        let count = unsafe {
+            libc::read(0, buffer.as_mut_ptr() as *mut libc::c_void, buffer.len())
+        };
+        if count > 0 {
+            return StdinRead::Bytes(count as usize);
+        }
+        if count == 0 {
+            return StdinRead::Eof;
+        }
+        let error = std::io::Error::last_os_error();
+        match error.kind() {
+            std::io::ErrorKind::Interrupted => continue,
+            std::io::ErrorKind::WouldBlock => return StdinRead::Empty,
+            _ => return StdinRead::Eof,
+        }
+    }
+}
+
+/// Poll the tty for up to `timeout_ms`, feed raw bytes into the reassembling
+/// buffer and flush a timed-out sequence if its deadline passed.
+fn read_input_events(input: &mut InputBuffer, timeout_ms: i32) -> Vec<Event> {
+    let mut events = Vec::new();
+    if poll_stdin(timeout_ms) {
+        let mut buffer = [0u8; READ_CHUNK];
+        match read_stdin(&mut buffer) {
+            StdinRead::Bytes(count) => {
+                let now = Instant::now();
+                events.extend(input.feed(&buffer[..count], now));
+            }
+            StdinRead::Eof => std::thread::sleep(Duration::from_millis(50)),
+            StdinRead::Empty => {}
+        }
+    }
+    let now = Instant::now();
+    events.extend(input.tick(now));
+    events
+}
 
 struct EventReader {
     stop: Arc<AtomicBool>,
@@ -127,35 +233,50 @@ impl EventReader {
         let stop = Arc::new(AtomicBool::new(false));
         let thread_stop = Arc::clone(&stop);
         let handle = std::thread::spawn(move || {
+            // Raw tty reads go through our own reassembler: crossterm's
+            // parser turns a split `ESC` into the Escape key and types the
+            // rest of the mouse sequence into the composer.
+            let mut input = InputBuffer::from_env();
+            let mut queue: VecDeque<Event> = VecDeque::new();
+            let mut last_size = crossterm::terminal::size().ok();
             while !thread_stop.load(Ordering::SeqCst) {
-                match event::poll(Duration::from_millis(100)) {
-                    Ok(true) => match event::read() {
-                        Ok(event) => {
-                            // Fold an unbracketed paste (keys all landing at
-                            // once) into a single Event::Paste so a raw \r or
-                            // a leading `/` inside it cannot submit or open
-                            // the completion menu.
-                            let events = coalesce_burst(event, || {
-                                if matches!(event::poll(BURST_GAP), Ok(true)) {
-                                    event::read().ok()
-                                } else {
-                                    None
-                                }
-                            });
-                            for event in events {
-                                if tx.send(event).is_err() {
-                                    return;
-                                }
-                            }
+                let timeout_ms = input
+                    .deadline()
+                    .map(|deadline| {
+                        deadline
+                            .saturating_duration_since(Instant::now())
+                            .as_millis()
+                            .min(100) as i32
+                    })
+                    .unwrap_or(100);
+                let mut events = read_input_events(&mut input, timeout_ms);
+                if let Ok(size) = crossterm::terminal::size() {
+                    if Some(size) != last_size {
+                        last_size = Some(size);
+                        events.push(Event::Resize(size.0, size.1));
+                    }
+                }
+                queue.extend(events);
+                while let Some(first) = queue.pop_front() {
+                    // Fold an unbracketed paste (keys all landing at once) into
+                    // a single Event::Paste so a raw \r or a leading `/` inside
+                    // it cannot submit or open the completion menu.
+                    let folded = coalesce_burst(first, || {
+                        if let Some(event) = queue.pop_front() {
+                            return Some(event);
                         }
-                        Err(_) => break,
-                    },
-                    Ok(false) => {
-                        if tx.is_closed() {
-                            break;
+                        let more = read_input_events(&mut input, 2);
+                        queue.extend(more);
+                        queue.pop_front()
+                    });
+                    for event in folded {
+                        if tx.send(event).is_err() {
+                            return;
                         }
                     }
-                    Err(_) => break,
+                }
+                if tx.is_closed() {
+                    break;
                 }
             }
         });
@@ -346,11 +467,11 @@ async fn handle_edit(
     let _ = execute!(
         std::io::stdout(),
         EnterAlternateScreen,
-        EnableMouseCapture,
         EnableBracketedPaste,
         Hide
     );
     let _ = enable_raw_mode();
+    write_stdout_raw(ENABLE_MOUSE);
     terminal.clear()?;
     *reader = EventReader::spawn(tx.clone());
     while rx.try_recv().is_ok() {}
