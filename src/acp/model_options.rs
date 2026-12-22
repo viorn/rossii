@@ -26,6 +26,9 @@ pub struct CustomProviderModelOption {
     pub context_limit: Option<u64>,
     pub supports_vision: bool,
     pub supports_reasoning: bool,
+    /// Input modalities from the provider JSON's `modalities` array
+    /// (`text`, `image`, …). Empty when the JSON has no list.
+    pub modalities: Vec<String>,
 }
 
 /// goose's options first — their order and labels are goose's business — then
@@ -49,6 +52,9 @@ pub fn merge_model_options(
         }
         if model.supports_reasoning {
             details.push("reasoning".into());
+        }
+        if !model.modalities.is_empty() {
+            details.push(format!("modalities: {}", model.modalities.join(",")));
         }
         extras.push(ModelMenuItem {
             value: model.name.clone(),

@@ -446,6 +446,14 @@ pub fn is_model_in_custom_provider_json(
     model_list_contains(models, model_name)
 }
 
+/// Input modalities the TUI editor offers as the ready-made list. Providers
+/// may report others (`speech`, …); those are preserved as-is when editing.
+pub const KNOWN_MODALITIES: &[&str] = &["text", "image", "audio", "video", "documents"];
+
+/// Whether `custom_providers/<provider>.json` exists on disk.
+pub fn custom_provider_json_exists(custom_dir: &Path, provider_name: &str) -> bool {
+    custom_provider_path(custom_dir, provider_name).try_exists().unwrap_or(false)
+}
 /// Add a model entry to `custom_providers/<provider>.json` unless already
 /// present. Returns true when the file was changed.
 pub fn add_model_to_custom_provider_json(
@@ -455,6 +463,7 @@ pub fn add_model_to_custom_provider_json(
     context_limit: Option<u64>,
     supports_vision: Option<bool>,
     supports_reasoning: Option<bool>,
+    modalities: Option<&[String]>,
 ) -> bool {
     let path = custom_provider_path(custom_dir, provider_name);
     let Some(text) = fs::read_to_string(&path).ok() else {
@@ -490,10 +499,85 @@ pub fn add_model_to_custom_provider_json(
     if supports_reasoning == Some(true) {
         entry.insert("reasoning".into(), json!(true));
     }
+    if let Some(modalities) = modalities {
+        write_modalities_and_vision(&mut entry, modalities);
+    }
     models.push(Value::Object(entry));
     match serde_json::to_string_pretty(&data) {
         Ok(text) => fs::write(&path, text).is_ok(),
         Err(_) => false,
+    }
+}
+
+/// Update a model entry already present in `custom_providers/<provider>.json`.
+/// `None` fields are left untouched; `modalities` (when `Some`) replaces the
+/// stored list and synchronises `supports_vision` from the presence of
+/// `image`. Returns true when the file was changed.
+pub fn update_model_in_custom_provider_json(
+    custom_dir: &Path,
+    provider_name: &str,
+    model_name: &str,
+    context_limit: Option<u64>,
+    modalities: Option<&[String]>,
+    supports_vision: Option<bool>,
+    supports_reasoning: Option<bool>,
+) -> bool {
+    let path = custom_provider_path(custom_dir, provider_name);
+    let Some(text) = fs::read_to_string(&path).ok() else {
+        return false;
+    };
+    let Ok(mut data) = serde_json::from_str::<Value>(&text) else {
+        return false;
+    };
+    let Some(models) = data.get_mut("models").and_then(Value::as_array_mut) else {
+        return false;
+    };
+    let Some(entry) = models.iter_mut().find(|model| {
+        model_list_contains(std::slice::from_ref(model), model_name)
+    }) else {
+        return false;
+    };
+    let Some(object) = entry.as_object_mut() else {
+        return false;
+    };
+    if let Some(limit) = context_limit.filter(|limit| *limit > 0) {
+        object.insert("context_limit".into(), json!(limit));
+    }
+    if let Some(modalities) = modalities {
+        write_modalities_and_vision(object, modalities);
+    }
+    if let Some(vision) = supports_vision {
+        if vision {
+            object.insert("supports_vision".into(), json!(true));
+        } else {
+            object.remove("supports_vision");
+        }
+    }
+    if let Some(reasoning) = supports_reasoning {
+        if reasoning {
+            object.insert("reasoning".into(), json!(true));
+        } else {
+            object.remove("reasoning");
+        }
+    }
+    match serde_json::to_string_pretty(&data) {
+        Ok(text) => fs::write(&path, text).is_ok(),
+        Err(_) => false,
+    }
+}
+
+/// Persist `modalities` and derive `supports_vision` from an `image` entry so
+/// the JSON stays consistent with what goose reads (`supports_vision`).
+fn write_modalities_and_vision(entry: &mut Map<String, Value>, modalities: &[String]) {
+    if modalities.is_empty() {
+        entry.remove("modalities");
+    } else {
+        entry.insert("modalities".into(), json!(modalities));
+    }
+    if modalities.iter().any(|modality| modality == "image") {
+        entry.insert("supports_vision".into(), json!(true));
+    } else {
+        entry.insert("supports_vision".into(), json!(false));
     }
 }
 
@@ -517,16 +601,32 @@ pub fn get_custom_provider_models(
                 context_limit: None,
                 supports_vision: false,
                 supports_reasoning: false,
+                modalities: Vec::new(),
             }),
             other => {
                 let name = other.get("name").and_then(Value::as_str)?;
+                let modalities: Vec<String> = other
+                    .get("modalities")
+                    .and_then(Value::as_array)
+                    .map(|array| {
+                        array
+                            .iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                let stored_vision =
+                    other.get("supports_vision").and_then(Value::as_bool);
                 Some(CustomProviderModelOption {
                     name: name.to_string(),
                     context_limit: positive_number(other.get("context_limit")),
-                    supports_vision: other.get("supports_vision").and_then(Value::as_bool)
-                        == Some(true),
+                    supports_vision: stored_vision.unwrap_or_else(|| {
+                        modalities.iter().any(|modality| modality == "image")
+                    }),
                     supports_reasoning: other.get("reasoning").and_then(Value::as_bool)
                         == Some(true),
+                    modalities,
                 })
             }
         })

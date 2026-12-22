@@ -124,9 +124,11 @@ fn renders_completion_menu_with_selection() {
     app.handle_key(key(KeyCode::Down));
     let (lines, _) = render(&app, 80, 16);
     let config_line = menu_row(&lines, "config");
+    let settings_line = menu_row(&lines, "settings");
     let model_line = menu_row(&lines, "model");
     assert!(!config_line.trim_start().starts_with('▶'), "{config_line:?}");
-    assert!(model_line.trim_start().starts_with('▶'), "{model_line:?}");
+    assert!(settings_line.trim_start().starts_with('▶'), "{settings_line:?}");
+    assert!(!model_line.trim_start().starts_with('▶'), "{model_line:?}");
 }
 
 #[test]
@@ -184,16 +186,60 @@ fn scrolling_shows_earlier_lines() {
             "messageId": "m1",
             "content": {"type": "text", "text": text}
         }}));
-    let (lines, _) = render(&app, 40, 10);
+    let (lines, _) = render(&app, 40, 20);
     let body = lines.join("\n");
     assert!(body.contains("line-29"), "follows the bottom:\n{body}");
     assert!(!body.contains("line-00"), "{body}");
 
+    // PageUp moves a viewport minus the 4-line overlap (15 transcript rows →
+    // 11 lines here), so the view shifts from 15..=29 to 4..=18.
     app.handle_key(key(KeyCode::PageUp));
-    let (lines, _) = render(&app, 40, 10);
+    let (lines, _) = render(&app, 40, 20);
     let body = lines.join("\n");
     assert!(!body.contains("line-29"), "scrolled up:\n{body}");
-    assert!(body.contains("line-19"), "scrolled up 10 lines:\n{body}");
+    assert!(body.contains("line-18"), "oldest visible line after PageUp:\n{body}");
+    assert!(!body.contains("line-19"), "one page up hides line-19:\n{body}");
+    assert!(!body.contains("line-03"), "did not overshoot the page:\n{body}");
+}
+
+#[test]
+fn wheel_scrolls_exactly_one_line_per_notch() {
+    use crossterm::event::{MouseEvent, MouseEventKind, KeyModifiers as MouseModifiers};
+    use ratatui::layout::Rect;
+    use rossii::tui::widget::handle_mouse;
+
+    let mut app = ChatApp::new(BlockMode::Closed);
+    app.set_provider_model("p", "m");
+    let text: String = (0..30)
+        .map(|i| format!("line-{i:02}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    app.transcript_mut()
+        .handle_session_update(&json!({"update": {
+            "sessionUpdate": "agent_message_chunk",
+            "messageId": "m1",
+            "content": {"type": "text", "text": text}
+        }}));
+    render(&app, 40, 10);
+    let area = Rect::new(0, 0, 40, 10);
+    let wheel = |kind| MouseEvent {
+        kind,
+        column: 10,
+        row: 3,
+        modifiers: MouseModifiers::NONE,
+    };
+
+    // The original pi-tui alt-screen scrolls one line per wheel notch (its
+    // default `wheelScrollLines` is 1), not a fixed multi-line step.
+    assert_eq!(
+        handle_mouse(&mut app, area, wheel(MouseEventKind::ScrollUp)),
+        MouseOutcome::Handled
+    );
+    assert_eq!(app.scroll_from_bottom(), 1, "one line per notch up");
+    handle_mouse(&mut app, area, wheel(MouseEventKind::ScrollUp));
+    assert_eq!(app.scroll_from_bottom(), 2, "a second notch adds one line");
+    handle_mouse(&mut app, area, wheel(MouseEventKind::ScrollDown));
+    assert_eq!(app.scroll_from_bottom(), 1, "one line per notch down");
 }
 
 #[test]

@@ -3,6 +3,7 @@
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use rossii::acp::block_mode::BlockMode;
+use rossii::rossii_config::ScrollPage;
 use rossii::tui::app::{AppAction, ChatApp};
 use serde_json::json;
 
@@ -200,6 +201,34 @@ fn page_up_and_page_down_scroll_the_view() {
     assert_eq!(app.scroll_from_bottom(), 0);
     app.handle_key(key(KeyCode::PageDown));
     assert_eq!(app.scroll_from_bottom(), 0, "does not go below bottom");
+}
+
+#[test]
+fn scroll_settings_control_wheel_and_page_steps() {
+    let mut app = app();
+    assert_eq!(app.scroll_wheel_lines(), 1);
+    assert_eq!(app.scroll_page(), ScrollPage::Page);
+
+    // A full page is the viewport minus the 4-line overlap, like the original.
+    app.set_transcript_geometry(100, 30);
+    app.handle_key(key(KeyCode::PageUp));
+    assert_eq!(app.scroll_from_bottom(), 26);
+    app.handle_key(key(KeyCode::PageDown));
+    assert_eq!(app.scroll_from_bottom(), 0);
+
+    // A fixed line count wins over the viewport.
+    app.set_scroll_page(ScrollPage::Lines(10));
+    app.handle_key(key(KeyCode::PageUp));
+    assert_eq!(app.scroll_from_bottom(), 10);
+    app.handle_key(key(KeyCode::PageDown));
+    assert_eq!(app.scroll_from_bottom(), 0);
+
+    // Wheel step is configurable too.
+    app.set_scroll_wheel_lines(3);
+    app.scroll_by_wheel(true);
+    assert_eq!(app.scroll_from_bottom(), 3);
+    app.scroll_by_wheel(false);
+    assert_eq!(app.scroll_from_bottom(), 0);
 }
 
 #[test]
@@ -499,6 +528,16 @@ fn esc_cancels_a_pending_rename_prompt() {
     assert!(app.awaiting_rename());
     assert_eq!(app.handle_key(key(KeyCode::Esc)), AppAction::CancelRename);
     assert!(!app.awaiting_rename());
+}
+
+#[test]
+fn esc_cancels_a_pending_text_prompt() {
+    let mut app = app();
+    app.set_text_prompt_active(true);
+    assert!(app.text_prompt_active());
+    assert_eq!(app.handle_key(key(KeyCode::Esc)), AppAction::CancelPrompt);
+    assert!(!app.text_prompt_active());
+    assert!(app.composer().is_empty());
 }
 
 #[test]

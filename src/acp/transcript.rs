@@ -31,6 +31,19 @@ pub fn has_visible_answer_text(text: &str) -> bool {
     text.chars().any(|ch| !is_invisible(ch))
 }
 
+/// A `tool_call_update` that carries only labels/metadata for an existing
+/// call (goose's LLM title enrichment, `toolChainSummary`): no status, no
+/// content, no `rawInput` and no `_meta.toolNotification`.
+fn is_metadata_only_tool_update(update: &Value) -> bool {
+    update.get("status").is_none()
+        && update.get("content").is_none()
+        && update.get("rawInput").is_none()
+        && update
+            .get("_meta")
+            .and_then(|meta| meta.get("toolNotification"))
+            .is_none()
+}
+
 /// The current agent answer block.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AnswerState {
@@ -1169,16 +1182,32 @@ impl Transcript {
     }
 
     fn handle_tool_call(&mut self, update: &Value) {
-        self.close_user();
-        self.close_thought();
-        self.close_message();
-
         let id = update
             .get("toolCallId")
             .and_then(Value::as_str)
             .unwrap_or("")
             .to_string();
         let existing = self.tool_locations.get(&id).copied();
+
+        // Goose's label enrichment (`spawn_tool_title_enrichment`) is a
+        // title-only `tool_call_update` for an existing call. It is generated
+        // asynchronously and may land in the middle of the next message's
+        // stream, so it must not close the open user line / thought / answer
+        // or touch the loader phase.
+        if let Some(location) = existing {
+            if is_metadata_only_tool_update(update) {
+                if let Some(title) = update.get("title").and_then(Value::as_str) {
+                    if !title.is_empty() {
+                        self.block_at_mut(location).set_title(title);
+                    }
+                }
+                return;
+            }
+        }
+
+        self.close_user();
+        self.close_thought();
+        self.close_message();
 
         let existing_status = existing
             .map(|location| self.block_at(location).status().to_string())

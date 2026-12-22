@@ -135,6 +135,7 @@ fn response_parsing_extracts_limits_and_vision() {
             context_limit: Some(1_048_576),
             supports_vision: Some(true),
             supports_reasoning: None,
+            input_modalities: None,
         }
     );
     assert_eq!(by_id("m-model").supports_vision, Some(true));
@@ -143,6 +144,18 @@ fn response_parsing_extracts_limits_and_vision() {
     assert_eq!(by_id("z-model").context_limit, Some(65_536));
     assert_eq!(by_id("z-model").supports_vision, Some(true));
     assert_eq!(by_id("plain-model").supports_vision, None);
+    assert_eq!(by_id("plain-model").input_modalities, None);
+    // The ready-made values are normalized to lowercase and de-duplicated.
+    assert_eq!(
+        by_id("m-model").input_modalities,
+        Some(vec!["text".to_string(), "image".to_string()])
+    );
+    assert_eq!(by_id("t-model").input_modalities, Some(vec!["text".to_string()]));
+    // `modality: text+image->text` yields the input side.
+    assert_eq!(
+        by_id("z-model").input_modalities,
+        Some(vec!["text".to_string(), "image".to_string()])
+    );
 }
 
 #[test]
@@ -296,10 +309,32 @@ fn localai_capabilities_add_context_vision_and_reasoning() {
     assert_eq!(qwen.context_limit, Some(65_536));
     assert_eq!(qwen.supports_vision, Some(true));
     assert_eq!(qwen.supports_reasoning, Some(true));
+    assert_eq!(qwen.input_modalities, Some(vec!["text".to_string(), "image".to_string()]));
     let plain = parsed.iter().find(|m| m.id == "plain-model").unwrap();
     assert_eq!(plain.context_limit, None, "context_size 0 means unknown");
     assert_eq!(plain.supports_vision, Some(false));
     assert_eq!(plain.supports_reasoning, Some(false));
+    assert_eq!(plain.input_modalities, Some(vec!["text".to_string()]));
+}
+
+#[test]
+fn parse_models_response_dedupes_and_lowercases_modalities() {
+    let body = r#"{"data": [
+        {"id": "dup", "architecture": {"input_modalities": ["TEXT", "text", "Image"]}},
+        {"id": "empty", "architecture": {"input_modalities": []}},
+        {"id": "weird", "modality": "text+audio->text"}
+    ]}"#;
+    let models = parse_models_response(body).unwrap();
+    let by_id = |id: &str| models.iter().find(|m| m.id == id).unwrap();
+    assert_eq!(
+        by_id("dup").input_modalities,
+        Some(vec!["text".to_string(), "image".to_string()])
+    );
+    assert_eq!(by_id("empty").input_modalities, None);
+    assert_eq!(
+        by_id("weird").input_modalities,
+        Some(vec!["text".to_string(), "audio".to_string()])
+    );
 }
 
 #[tokio::test]
@@ -351,10 +386,15 @@ async fn fetch_models_merges_localai_capabilities_when_list_has_no_metadata() {
     assert_eq!(qwen.context_limit, Some(65_536));
     assert_eq!(qwen.supports_vision, Some(true));
     assert_eq!(qwen.supports_reasoning, Some(true));
+    assert_eq!(
+        qwen.input_modalities,
+        Some(vec!["text".to_string(), "image".to_string()])
+    );
     let other = models.iter().find(|m| m.id == "other").unwrap();
     assert_eq!(other.context_limit, None);
     assert_eq!(other.supports_vision, None);
     assert_eq!(other.supports_reasoning, None);
+    assert_eq!(other.input_modalities, None);
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 2);
     assert!(requests[1].starts_with("GET /v1/models/capabilities HTTP/1.1"));

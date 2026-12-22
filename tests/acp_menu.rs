@@ -26,6 +26,7 @@ fn custom(name: &str, context_limit: Option<u64>, supports_vision: bool) -> Cust
         context_limit,
         supports_vision,
         supports_reasoning: false,
+        modalities: Vec::new(),
     }
 }
 
@@ -235,9 +236,10 @@ fn command_items_chat_first_then_goose_deduped() {
         ]
     );
     assert_eq!(items.iter().filter(|i| i.value == "model").count(), 1);
+    let model_chat = CHAT_COMMANDS.iter().find(|c| c.value == "model").unwrap();
     assert_eq!(
         items.iter().find(|i| i.value == "model").unwrap().description.as_deref(),
-        Some(CHAT_COMMANDS[1].description)
+        Some(model_chat.description)
     );
     assert_eq!(
         items.iter().find(|i| i.value == "compact").unwrap().description.as_deref(),

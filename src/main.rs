@@ -25,7 +25,8 @@ use rossii::tui::input::coalesce_burst;
 use rossii::tui::session::ChatSession;
 use rossii::tui::selection::osc52_copy_sequence;
 use rossii::tui::widget::{MouseOutcome, handle_mouse, render_app};
-use rossii::util::env_value;
+use rossii::rossii_config::{resolve_acp_blocks, rossii_paths};
+use rossii::util::ProcessEnv;
 
 fn lock_app(app: &Mutex<ChatApp>) -> MutexGuard<'_, ChatApp> {
     app.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
@@ -44,7 +45,13 @@ async fn run() -> Result<(), Box<dyn std::error::Error>> {
     let cwd = std::env::current_dir()?;
     let cwd_label = cwd.to_string_lossy().into_owned();
 
-    let resolved = parse_block_mode(env_value("ACP_BLOCKS").as_deref());
+    // `ROSSII_ACP_BLOCKS` wins over `acp_blocks` in `~/.config/rossii/config.json`.
+    let home = std::env::var_os("HOME")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_default();
+    let config_path = rossii_paths(&home, &ProcessEnv).config_path;
+    let blocks = resolve_acp_blocks(&config_path, &ProcessEnv);
+    let resolved = parse_block_mode(blocks.as_deref());
     let app = Arc::new(Mutex::new(ChatApp::new(resolved.mode)));
     {
         let mut state = lock_app(&app);
@@ -270,6 +277,9 @@ async fn event_loop(
                             }
                             AppAction::CancelRename => {
                                 session.cancel_rename();
+                            }
+                            AppAction::CancelPrompt => {
+                                session.cancel_text_prompt();
                             }
                             AppAction::Edit(draft) => {
                                 handle_edit(

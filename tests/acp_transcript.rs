@@ -894,3 +894,105 @@ fn toggle_at_toggles_working_children() {
     }
     assert!(!t.toggle_at(ClickTarget::Working { entry: 99 }));
 }
+
+// ─── Goose label enrichment (`spawn_tool_title_enrichment`) ─────────────────
+
+#[test]
+fn enrichment_title_update_replaces_default_title_and_keeps_command_and_output() {
+    let mut t = transcript();
+    send(
+        &mut t,
+        json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": "t1",
+            "title": "shell · ls -la",
+            "status": "in_progress",
+            "rawInput": {"command": "ls -la"}
+        }),
+    );
+    // goose's spawn_tool_title_enrichment: title-only update, no status/content.
+    send(
+        &mut t,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "t1",
+            "title": "List the project files"
+        }),
+    );
+    let block = t.tool_block(0);
+    assert_eq!(block.title(), "List the project files");
+    assert_eq!(block.detail_text().as_deref(), Some("ls -la"));
+    assert_eq!(
+        block.status(),
+        "in_progress",
+        "status is kept from the previous update"
+    );
+
+    send(
+        &mut t,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "t1",
+            "status": "completed",
+            "content": [{"type": "content", "content": {"type": "text", "text": "Cargo.toml"}}]
+        }),
+    );
+    let block = t.tool_block(0);
+    assert_eq!(
+        block.title(),
+        "List the project files",
+        "completion must not drop the LLM title"
+    );
+    assert!(block.text().contains("Cargo.toml"));
+    let bar = block.bar_label();
+    assert!(bar.contains("List the project files"), "{bar}");
+    assert!(!bar.contains("shell"), "{bar}");
+}
+
+#[test]
+fn enrichment_title_update_does_not_split_a_streaming_answer() {
+    let mut t = transcript();
+    tool_call(&mut t, "t1", "shell");
+    text_chunk(&mut t, "Hello ", "m2");
+    // The enriched title is generated asynchronously and can land while the
+    // next model message is still streaming.
+    send(
+        &mut t,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "t1",
+            "title": "Run ls"
+        }),
+    );
+    text_chunk(&mut t, "world", "m2");
+
+    let answers = t
+        .entries()
+        .iter()
+        .filter(|entry| matches!(entry, Entry::Answer(_)))
+        .count();
+    assert_eq!(answers, 1, "title enrichment must not close the answer: {:?}", t.entries());
+    assert_eq!(answer_text(&t), "Hello world");
+    assert_eq!(t.tool_block(0).title(), "Run ls");
+}
+
+#[test]
+fn enrichment_title_update_does_not_finish_an_open_thought() {
+    let mut t = transcript();
+    tool_call(&mut t, "t1", "shell");
+    thought(&mut t, "thinking");
+    send(
+        &mut t,
+        json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": "t1",
+            "title": "Run ls"
+        }),
+    );
+    thought(&mut t, " more");
+
+    assert_eq!(t.thought_count(), 1, "title enrichment must not split the thought");
+    assert_eq!(t.thought(0).text(), "thinking more");
+    assert!(!t.thought(0).is_finished(), "an open thought stays open");
+    assert_eq!(t.tool_block(0).title(), "Run ls");
+}

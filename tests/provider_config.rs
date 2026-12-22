@@ -1,9 +1,10 @@
 //! Tests for goose provider config reading (`src/provider_config.rs`).
 
 use rossii::provider_config::{
-    ProviderInfo, add_model_to_custom_provider_json, current_provider_config,
-    get_config_providers, get_custom_provider_models, get_discovered_custom_providers,
-    is_model_in_custom_provider_json, model_context_limit,
+    ProviderInfo, add_model_to_custom_provider_json, custom_provider_json_exists,
+    current_provider_config, get_config_providers, get_custom_provider_models,
+    get_discovered_custom_providers, is_model_in_custom_provider_json,
+    model_context_limit, update_model_in_custom_provider_json,
 };
 use serde_json::{Value, json};
 
@@ -148,7 +149,8 @@ fn custom_provider_models_and_add_model_json() {
         "new-model",
         Some(32_768),
         Some(true),
-        Some(true)
+        Some(true),
+        None,
     ));
     // Second add is a no-op, and an existing model is not duplicated either.
     assert!(!add_model_to_custom_provider_json(
@@ -157,7 +159,8 @@ fn custom_provider_models_and_add_model_json() {
         "new-model",
         None,
         None,
-        None
+        None,
+        None,
     ));
     assert!(!add_model_to_custom_provider_json(
         &custom_dir,
@@ -165,7 +168,8 @@ fn custom_provider_models_and_add_model_json() {
         "plain-model",
         None,
         None,
-        None
+        None,
+        None,
     ));
     assert!(is_model_in_custom_provider_json(&custom_dir, "custom_localai", "new-model"));
 
@@ -190,7 +194,8 @@ fn custom_provider_models_and_add_model_json() {
         "anonymous-limit",
         None,
         None,
-        None
+        None,
+        None,
     ));
     let stored: Value = serde_json::from_str(
         &std::fs::read_to_string(custom_dir.join("custom_localai.json")).unwrap(),
@@ -253,8 +258,259 @@ fn add_model_returns_false_for_missing_file() {
         "model",
         None,
         None,
-        None
+        None,
+        None,
     ));
     let empty: Vec<ProviderInfo> = Vec::new();
     assert!(get_discovered_custom_providers(&custom_dir, &empty).is_empty());
+}
+
+#[test]
+fn custom_provider_models_parse_modalities() {
+    let (_dir, _config_path, custom_dir) = setup();
+    write_provider(
+        &custom_dir,
+        "custom_localai.json",
+        json!({
+            "name": "custom_localai",
+            "models": [
+                {"name": "multi", "context_limit": 65536, "modalities": ["text", "image"]},
+                {"name": "string-model"},
+                {"name": "empty-modalities", "modalities": []},
+                {"name": "custom-values", "modalities": ["text", "speech"]},
+            ]
+        }),
+    );
+
+    let models = get_custom_provider_models(&custom_dir, "custom_localai");
+    assert_eq!(models.len(), 4, "{models:?}");
+    assert_eq!(models[0].modalities, vec!["text", "image"]);
+    assert!(models[0].supports_vision);
+    assert!(models[0].context_limit.is_some());
+    assert!(models[1].modalities.is_empty());
+    assert!(models[2].modalities.is_empty());
+    // Values outside the ready-made list are preserved, not dropped.
+    assert_eq!(models[3].modalities, vec!["text", "speech"]);
+}
+
+#[test]
+fn add_model_to_custom_provider_json_writes_modalities() {
+    let (_dir, _config_path, custom_dir) = setup();
+    write_provider(
+        &custom_dir,
+        "custom_localai.json",
+        json!({"name": "custom_localai", "models": []}),
+    );
+
+    assert!(add_model_to_custom_provider_json(
+        &custom_dir,
+        "custom_localai",
+        "modal-model",
+        Some(32_768),
+        Some(true),
+        Some(true),
+        Some(&["text".to_string(), "image".to_string()]),
+    ));
+    let stored: Value = serde_json::from_str(
+        &std::fs::read_to_string(custom_dir.join("custom_localai.json")).unwrap(),
+    )
+    .unwrap();
+    let added = stored["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "modal-model")
+        .unwrap();
+    assert_eq!(added["context_limit"], json!(32_768));
+    assert_eq!(added["supports_vision"], json!(true));
+    assert_eq!(added["reasoning"], json!(true));
+    assert_eq!(added["modalities"], json!(["text", "image"]));
+
+    // Second add is a no-op.
+    assert!(!add_model_to_custom_provider_json(
+        &custom_dir,
+        "custom_localai",
+        "modal-model",
+        None,
+        None,
+        None,
+        Some(&["audio".to_string()]),
+    ));
+    assert_eq!(added["modalities"], json!(["text", "image"]));
+}
+
+#[test]
+fn update_model_in_custom_provider_json_merges_fields() {
+    let (_dir, _config_path, custom_dir) = setup();
+    write_provider(
+        &custom_dir,
+        "custom_localai.json",
+        json!({
+            "name": "custom_localai",
+            "models": [
+                {"name": "m", "context_limit": 256_000, "supports_vision": true, "reasoning": true, "modalities": ["text"]},
+            ]
+        }),
+    );
+
+    // Changing only the context window keeps vision/reasoning/modalities.
+    assert!(update_model_in_custom_provider_json(
+        &custom_dir,
+        "custom_localai",
+        "m",
+        Some(65_536),
+        None,
+        None,
+        None,
+    ));
+    let stored: Value = serde_json::from_str(
+        &std::fs::read_to_string(custom_dir.join("custom_localai.json")).unwrap(),
+    )
+    .unwrap();
+    let updated = stored["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "m")
+        .unwrap();
+    assert_eq!(updated["context_limit"], json!(65_536));
+    assert_eq!(updated["supports_vision"], json!(true));
+    assert_eq!(updated["reasoning"], json!(true));
+    assert_eq!(updated["modalities"], json!(["text"]));
+
+    // Unknown model / unknown file: nothing changed, false returned.
+    assert!(!update_model_in_custom_provider_json(
+        &custom_dir,
+        "custom_localai",
+        "ghost",
+        Some(1),
+        None,
+        None,
+        None,
+    ));
+    assert!(!update_model_in_custom_provider_json(
+        &custom_dir,
+        "custom_absent",
+        "m",
+        Some(1),
+        None,
+        None,
+        None,
+    ));
+}
+
+#[test]
+fn update_model_modalities_uses_ready_list_and_syncs_vision() {
+    let (_dir, _config_path, custom_dir) = setup();
+    write_provider(
+        &custom_dir,
+        "custom_localai.json",
+        json!({
+            "name": "custom_localai",
+            "models": [{"name": "m", "context_limit": 65536, "modalities": ["text"]}],
+        }),
+    );
+
+    assert!(update_model_in_custom_provider_json(
+        &custom_dir,
+        "custom_localai",
+        "m",
+        None,
+        Some(&["text".to_string(), "image".to_string()]),
+        None,
+        None,
+    ));
+    let stored: Value = serde_json::from_str(
+        &std::fs::read_to_string(custom_dir.join("custom_localai.json")).unwrap(),
+    )
+    .unwrap();
+    let updated = stored["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "m")
+        .unwrap();
+    assert_eq!(updated["modalities"], json!(["text", "image"]));
+    assert_eq!(updated["supports_vision"], json!(true));
+
+    // Dropping `image` also clears supports_vision.
+    assert!(update_model_in_custom_provider_json(
+        &custom_dir,
+        "custom_localai",
+        "m",
+        None,
+        Some(&["text".to_string()]),
+        None,
+        None,
+    ));
+    let stored: Value = serde_json::from_str(
+        &std::fs::read_to_string(custom_dir.join("custom_localai.json")).unwrap(),
+    )
+    .unwrap();
+    let updated = stored["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "m")
+        .unwrap();
+    assert_eq!(updated["modalities"], json!(["text"]));
+    assert_eq!(updated["supports_vision"], json!(false));
+
+    // An empty list is stored as-is (no silent fallback to "none").
+    assert!(update_model_in_custom_provider_json(
+        &custom_dir,
+        "custom_localai",
+        "m",
+        None,
+        Some(&[]),
+        None,
+        None,
+    ));
+    let stored: Value = serde_json::from_str(
+        &std::fs::read_to_string(custom_dir.join("custom_localai.json")).unwrap(),
+    )
+    .unwrap();
+    let updated = stored["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "m")
+        .unwrap();
+    assert!(updated.get("modalities").is_none(), "empty list removes the key");
+    assert_eq!(updated["supports_vision"], json!(false));
+
+    // Values outside the ready-made list survive a later context-only update.
+    assert!(update_model_in_custom_provider_json(
+        &custom_dir,
+        "custom_localai",
+        "m",
+        Some(128_000),
+        None,
+        None,
+        None,
+    ));
+    let stored: Value = serde_json::from_str(
+        &std::fs::read_to_string(custom_dir.join("custom_localai.json")).unwrap(),
+    )
+    .unwrap();
+    let updated = stored["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "m")
+        .unwrap();
+    assert!(updated.get("modalities").is_none());
+    assert_eq!(updated["context_limit"], json!(128_000));
+}
+
+#[test]
+fn custom_provider_json_exists_checks_file() {
+    let (_dir, _config_path, custom_dir) = setup();
+    write_provider(
+        &custom_dir,
+        "custom_localai.json",
+        json!({"name": "custom_localai", "models": []}),
+    );
+    assert!(custom_provider_json_exists(&custom_dir, "custom_localai"));
+    assert!(!custom_provider_json_exists(&custom_dir, "custom_absent"));
 }

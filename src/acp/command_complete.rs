@@ -21,6 +21,7 @@ pub struct ChatCommand {
 /// What `handleCommand` handles, in the order `/help` lists it.
 pub const CHAT_COMMANDS: &[ChatCommand] = &[
     ChatCommand { value: "config", label: "config", description: "Change provider, model, effort, set or session" },
+    ChatCommand { value: "settings", label: "settings", description: "Local rossii settings (tool titles, block mode, steering, scroll)" },
     ChatCommand { value: "model", label: "model", description: "Switch the model (`fetch` asks the provider's API)" },
     ChatCommand { value: "provider", label: "provider", description: "Switch the provider" },
     ChatCommand { value: "effort", label: "effort", description: "Thinking effort (how hard the model reasons)" },

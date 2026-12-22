@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use serde_json::Value;
+use serde_json::{Map, Value};
 
 use crate::util::Environment;
 use crate::yaml;
@@ -102,6 +102,143 @@ pub fn read_rossii_config(path: &Path) -> RossiiConfig {
             "worktree".into()
         },
     }
+}
+
+// ─── Local settings (config.json) ───────────────────────────────────────────
+
+/// PageUp/PageDown step: one viewport (minus overlap, like the original
+/// pi-tui) or a fixed number of lines.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollPage {
+    Page,
+    Lines(usize),
+}
+
+impl Default for ScrollPage {
+    fn default() -> Self {
+        ScrollPage::Page
+    }
+}
+
+/// Local rossii preferences stored in the same `config.json` as the wizard's
+/// `default_mode`. Unknown keys are preserved when a setting is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RossiiSettings {
+    /// Ask goose for LLM-generated tool titles / chain summaries
+    /// (`clientCapabilities._meta.goose.toolCallLabelEnrichment`).
+    pub tool_call_label_enrichment: bool,
+    /// Raw block-mode setting (`live`/`open`/`done`/`closed`), when saved.
+    pub acp_blocks: Option<String>,
+    /// Steer a running turn with Enter.
+    pub acp_steer: bool,
+    /// Transcript lines moved by one mouse-wheel notch (1–10).
+    pub scroll_wheel_lines: usize,
+    /// PageUp/PageDown step: viewport minus overlap or fixed lines.
+    pub scroll_page: ScrollPage,
+}
+
+impl Default for RossiiSettings {
+    fn default() -> Self {
+        Self {
+            tool_call_label_enrichment: true,
+            acp_blocks: None,
+            acp_steer: true,
+            scroll_wheel_lines: 1,
+            scroll_page: ScrollPage::Page,
+        }
+    }
+}
+
+fn read_config_object(path: &Path) -> Map<String, Value> {
+    fs::read_to_string(path)
+        .ok()
+        .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+        .and_then(|raw| raw.as_object().cloned())
+        .unwrap_or_default()
+}
+
+/// Read local settings; defaults when the file is missing, corrupt or a value
+/// has the wrong type.
+pub fn read_rossii_settings(path: &Path) -> RossiiSettings {
+    let object = read_config_object(path);
+    let defaults = RossiiSettings::default();
+    RossiiSettings {
+        tool_call_label_enrichment: object
+            .get("tool_call_label_enrichment")
+            .and_then(Value::as_bool)
+            .unwrap_or(defaults.tool_call_label_enrichment),
+        acp_blocks: object
+            .get("acp_blocks")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(str::to_string),
+        acp_steer: object
+            .get("acp_steer")
+            .and_then(Value::as_bool)
+            .unwrap_or(defaults.acp_steer),
+        scroll_wheel_lines: object
+            .get("scroll_wheel_lines")
+            .and_then(Value::as_u64)
+            .map(|lines| lines.clamp(1, 10) as usize)
+            .unwrap_or(defaults.scroll_wheel_lines),
+        scroll_page: match object.get("scroll_page") {
+            Some(Value::String(value)) if value.eq_ignore_ascii_case("page") => ScrollPage::Page,
+            Some(Value::Number(number)) => number
+                .as_u64()
+                .map(|lines| ScrollPage::Lines(lines.clamp(1, 500) as usize))
+                .unwrap_or(defaults.scroll_page),
+            _ => defaults.scroll_page,
+        },
+    }
+}
+
+/// Merge one key into `config.json`, keeping `default_mode` and unknown keys.
+/// Returns `false` when the file could not be written.
+pub fn write_rossii_setting(path: &Path, key: &str, value: Value) -> bool {
+    let mut object = read_config_object(path);
+    object.insert(key.to_string(), value);
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let text = format!(
+        "{}\n",
+        serde_json::to_string_pretty(&Value::Object(object)).unwrap_or_else(|_| "{}".to_string())
+    );
+    fs::write(path, text).is_ok()
+}
+
+fn env_flag(raw: &str) -> bool {
+    !matches!(
+        raw.trim().to_ascii_lowercase().as_str(),
+        "0" | "off" | "false" | "no"
+    )
+}
+
+/// `ROSSII_ACP_TOOL_LABELS` (`0`/`off`/`false`/`no` = off) wins over
+/// `tool_call_label_enrichment` in `config.json`; default on.
+pub fn resolve_tool_label_enrichment(config_path: &Path, env: &dyn Environment) -> bool {
+    if let Some(raw) = env.get("ACP_TOOL_LABELS") {
+        return env_flag(&raw);
+    }
+    read_rossii_settings(config_path).tool_call_label_enrichment
+}
+
+/// `ROSSII_ACP_STEER` (`0`/`off`/`false`/`no` = off) wins over `acp_steer`;
+/// default on.
+pub fn resolve_acp_steer(config_path: &Path, env: &dyn Environment) -> bool {
+    if let Some(raw) = env.get("ACP_STEER") {
+        return env_flag(&raw);
+    }
+    read_rossii_settings(config_path).acp_steer
+}
+
+/// Raw block-mode setting: `ROSSII_ACP_BLOCKS` wins over `acp_blocks`.
+pub fn resolve_acp_blocks(config_path: &Path, env: &dyn Environment) -> Option<String> {
+    if let Some(raw) = env.get("ACP_BLOCKS").filter(|value| !value.trim().is_empty()) {
+        return Some(raw);
+    }
+    read_rossii_settings(config_path).acp_blocks
 }
 
 // ─── Session sets ───────────────────────────────────────────────────────────

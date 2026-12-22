@@ -5,11 +5,13 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use rossii::rossii_config::{
-    DEFAULT_PROFILE_SENTINEL, RossiiConfig, SessionSet, delete_session_set, get_session_set,
-    list_session_sets, read_rossii_config, read_set_file, resolve_config_dir, rossii_paths,
-    save_session_set,
+    DEFAULT_PROFILE_SENTINEL, RossiiConfig, RossiiSettings, ScrollPage, SessionSet, delete_session_set,
+    get_session_set, list_session_sets, read_rossii_config, read_rossii_settings, read_set_file,
+    resolve_acp_blocks, resolve_acp_steer, resolve_config_dir, resolve_tool_label_enrichment,
+    rossii_paths, save_session_set, write_rossii_setting,
 };
 use rossii::util::MapEnv;
+use serde_json::{Value, json};
 
 fn set<'a>(sets: &'a BTreeMap<String, SessionSet>, name: &str) -> &'a SessionSet {
     sets.get(name)
@@ -217,4 +219,120 @@ fn save_and_delete_round_trip_as_yaml() {
 fn default_profile_sentinel_matches_the_original() {
     assert_eq!(DEFAULT_PROFILE_SENTINEL, "__default__");
     assert!(Path::new("/tmp").is_absolute());
+}
+
+
+// ─── Local settings (`config.json`) ─────────────────────────────────────────
+
+#[test]
+fn settings_defaults_and_reading() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+
+    let defaults = RossiiSettings::default();
+    assert!(defaults.tool_call_label_enrichment);
+    assert!(defaults.acp_steer);
+    assert_eq!(defaults.acp_blocks, None);
+    assert_eq!(defaults.scroll_wheel_lines, 1);
+    assert_eq!(defaults.scroll_page, ScrollPage::Page);
+    assert_eq!(read_rossii_settings(&path), defaults);
+
+    std::fs::write(
+        &path,
+        r#"{"default_mode":"worktree","tool_call_label_enrichment":false,"acp_blocks":"live","acp_steer":false,"scroll_wheel_lines":3,"scroll_page":10}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        read_rossii_settings(&path),
+        RossiiSettings {
+            tool_call_label_enrichment: false,
+            acp_blocks: Some("live".into()),
+            acp_steer: false,
+            scroll_wheel_lines: 3,
+            scroll_page: ScrollPage::Lines(10),
+        }
+    );
+    std::fs::write(&path, r#"{"scroll_page":"page"}"#).unwrap();
+    assert_eq!(read_rossii_settings(&path).scroll_page, ScrollPage::Page);
+    // Out-of-range wheel values clamp; a bad page value falls back to a page.
+    std::fs::write(&path, r#"{"scroll_wheel_lines":0,"scroll_page":"nope"}"#).unwrap();
+    let clamped = read_rossii_settings(&path);
+    assert_eq!(clamped.scroll_wheel_lines, 1);
+    assert_eq!(clamped.scroll_page, ScrollPage::Page);
+
+    // Corrupt file or wrong value types fall back to the defaults.
+    std::fs::write(&path, "{oops").unwrap();
+    assert_eq!(read_rossii_settings(&path), defaults);
+    std::fs::write(
+        &path,
+        r#"{"tool_call_label_enrichment":"nope","acp_blocks":7,"acp_steer":null}"#,
+    )
+    .unwrap();
+    assert_eq!(read_rossii_settings(&path), defaults);
+    std::fs::write(&path, r#"{"acp_blocks":"  "}"#).unwrap();
+    assert_eq!(read_rossii_settings(&path).acp_blocks, None);
+}
+
+#[test]
+fn write_setting_merges_keys_and_preserves_foreign_data() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("nested/config.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"default_mode":"no-worktree","foreign":42}"#).unwrap();
+
+    assert!(write_rossii_setting(&path, "tool_call_label_enrichment", json!(false)));
+    assert!(write_rossii_setting(&path, "acp_blocks", json!("open")));
+    assert!(write_rossii_setting(&path, "acp_steer", json!(false)));
+
+    let raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(raw["default_mode"], "no-worktree");
+    assert_eq!(raw["foreign"], 42);
+    assert_eq!(raw["tool_call_label_enrichment"], false);
+    assert_eq!(raw["acp_blocks"], "open");
+    assert_eq!(raw["acp_steer"], false);
+    assert_eq!(read_rossii_config(&path).default_mode, "no-worktree");
+
+    // The file is still valid after overwriting a single key.
+    assert!(write_rossii_setting(&path, "acp_blocks", json!("closed")));
+    let raw: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+    assert_eq!(raw["acp_blocks"], "closed");
+    assert_eq!(raw["foreign"], 42);
+}
+
+#[test]
+fn settings_env_overrides_the_config_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("config.json");
+    std::fs::write(
+        &path,
+        r#"{"tool_call_label_enrichment":false,"acp_blocks":"live","acp_steer":false}"#,
+    )
+    .unwrap();
+
+    let none = MapEnv::new(&[]);
+    assert!(!resolve_tool_label_enrichment(&path, &none));
+    assert!(!resolve_acp_steer(&path, &none));
+    assert_eq!(resolve_acp_blocks(&path, &none).as_deref(), Some("live"));
+
+    let env = MapEnv::new(&[
+        ("ROSSII_ACP_TOOL_LABELS", "1"),
+        ("ROSSII_ACP_STEER", "1"),
+        ("ROSSII_ACP_BLOCKS", "done"),
+    ]);
+    assert!(resolve_tool_label_enrichment(&path, &env));
+    assert!(resolve_acp_steer(&path, &env));
+    assert_eq!(resolve_acp_blocks(&path, &env).as_deref(), Some("done"));
+
+    let legacy_off = MapEnv::new(&[
+        ("ROSSII_ACP_TOOL_LABELS", "off"),
+        ("CGOOSE_ACP_STEER", "0"),
+    ]);
+    assert!(!resolve_tool_label_enrichment(&path, &legacy_off));
+    assert!(!resolve_acp_steer(&path, &legacy_off));
+
+    // Missing file: everything at its default.
+    let missing = dir.path().join("absent.json");
+    assert!(resolve_tool_label_enrichment(&missing, &none));
+    assert!(resolve_acp_steer(&missing, &none));
+    assert_eq!(resolve_acp_blocks(&missing, &none), None);
 }

@@ -10,12 +10,20 @@ use crate::acp::command_complete::{AutocompleteItem, build_command_items};
 use crate::acp::handlers::PermissionPrompt;
 use crate::acp::slash_commands::GooseCommand;
 use crate::acp::token_speed::format_token_speed;
+use crate::rossii_config::ScrollPage;
 use crate::acp::transcript::Transcript;
 use crate::tui::composer::Composer;
 use crate::tui::selection::{SelectionPoint, TextSelection};
 
+/// Fallback PageUp/PageDown step until the first render reports the viewport
+/// height (`ScrollPage::Page` then uses `height - PAGE_SCROLL_OVERLAP`).
 const SCROLL_PAGE: usize = 10;
-const SCROLL_WHEEL: usize = 3;
+/// Lines a full-page scroll keeps visible from the previous screen (matches
+/// pi-tui's `PAGE_SCROLL_OVERLAP`).
+const PAGE_SCROLL_OVERLAP: usize = 4;
+/// Default lines per mouse-wheel notch. The original `pi-tui` alt-screen
+/// defaults `wheelScrollLines` to 1 (and the app does not override it).
+const DEFAULT_SCROLL_WHEEL: usize = 1;
 /// Rows a chooser menu shows at once (also one page step for PageUp/PageDown).
 const CHOICE_MAX_ROWS: usize = 10;
 const SPINNER_FRAMES: &[&str] = &["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -37,6 +45,9 @@ pub enum AppAction {
     Permission(Option<String>),
     /// Answer to a searchable chooser menu (`None` = cancelled).
     Choice(Option<String>),
+    /// Enter hands the composer text to a one-shot prompt overlay (`None`
+    /// cancels, just like the chooser menus).
+    CancelPrompt,
     /// Compose the prompt in an external editor (draft preloaded).
     Edit(String),
     /// Esc while a session title is being typed.
@@ -83,6 +94,12 @@ impl ChoiceMenu {
             multi: true,
             ..Self::new(title, items)
         }
+    }
+
+    /// Seed the checked set (modalities the model already has).
+    pub fn with_checked(mut self, values: Vec<String>) -> Self {
+        self.checked = values.into_iter().collect();
+        self
     }
 
     pub fn is_multi(&self) -> bool {
@@ -252,6 +269,10 @@ pub struct ChatApp {
     items: Vec<AutocompleteItem>,
     menu: Option<Menu>,
     scroll_from_bottom: usize,
+    /// Lines moved by one mouse-wheel notch (configurable in Settings).
+    scroll_wheel_lines: usize,
+    /// PageUp/PageDown step (configurable in Settings).
+    scroll_page: ScrollPage,
     exit_armed: bool,
     provider: String,
     model: String,
@@ -261,6 +282,8 @@ pub struct ChatApp {
     choice: Option<ChoiceMenu>,
     agent_dead: bool,
     awaiting_rename: bool,
+    /// A free-text overlay (context-window size, …) is waiting on the composer.
+    text_prompt_active: bool,
     spinner_frame: usize,
     selection: TextSelection,
     /// While a drag sits on the transcript's top/bottom row: keep scrolling and
@@ -287,6 +310,8 @@ impl ChatApp {
             items: build_command_items(&[]),
             menu: None,
             scroll_from_bottom: 0,
+            scroll_wheel_lines: DEFAULT_SCROLL_WHEEL,
+            scroll_page: ScrollPage::Page,
             exit_armed: false,
             provider: String::new(),
             model: String::new(),
@@ -296,6 +321,7 @@ impl ChatApp {
             choice: None,
             agent_dead: false,
             awaiting_rename: false,
+            text_prompt_active: false,
             spinner_frame: 0,
             selection: TextSelection::default(),
             selection_autoscroll: None,
@@ -328,6 +354,38 @@ impl ChatApp {
 
     pub fn scroll_from_bottom(&self) -> usize {
         self.scroll_from_bottom
+    }
+
+    pub fn scroll_wheel_lines(&self) -> usize {
+        self.scroll_wheel_lines
+    }
+
+    pub fn scroll_page(&self) -> ScrollPage {
+        self.scroll_page
+    }
+
+    pub fn set_scroll_wheel_lines(&mut self, lines: usize) {
+        self.scroll_wheel_lines = lines.clamp(1, 10);
+    }
+
+    pub fn set_scroll_page(&mut self, page: ScrollPage) {
+        self.scroll_page = match page {
+            ScrollPage::Page => ScrollPage::Page,
+            ScrollPage::Lines(lines) => ScrollPage::Lines(lines.clamp(1, 500)),
+        };
+    }
+
+    /// PageUp/PageDown step: a viewport minus the overlap (pi-tui behaves this
+    /// way) or the fixed line count from settings.
+    fn page_scroll_step(&self) -> usize {
+        match self.scroll_page {
+            ScrollPage::Lines(lines) => lines.clamp(1, 500),
+            ScrollPage::Page => self
+                .transcript_geometry
+                .get()
+                .map(|(_, height)| height.saturating_sub(PAGE_SCROLL_OVERLAP).max(1))
+                .unwrap_or(SCROLL_PAGE),
+        }
     }
 
     /// Jump back to the bottom of the transcript (e.g. after a session switch).
@@ -453,6 +511,14 @@ impl ChatApp {
 
     pub fn set_awaiting_rename(&mut self, awaiting: bool) {
         self.awaiting_rename = awaiting;
+    }
+
+    pub fn text_prompt_active(&self) -> bool {
+        self.text_prompt_active
+    }
+
+    pub fn set_text_prompt_active(&mut self, active: bool) {
+        self.text_prompt_active = active;
     }
 
     pub fn provider(&self) -> &str {
@@ -627,10 +693,11 @@ impl ChatApp {
 
     /// Mouse wheel scroll over the transcript.
     pub fn scroll_by_wheel(&mut self, up: bool) {
+        let lines = self.scroll_wheel_lines.max(1);
         if up {
-            self.scroll_up(SCROLL_WHEEL);
+            self.scroll_up(lines);
         } else {
-            self.scroll_down(SCROLL_WHEEL);
+            self.scroll_down(lines);
         }
     }
 
@@ -824,15 +891,28 @@ impl ChatApp {
             Down => self.composer.move_down(),
             Home => self.composer.move_home(),
             End => self.composer.move_end(),
-            PageUp => self.scroll_up(SCROLL_PAGE),
-            PageDown => self.scroll_down(SCROLL_PAGE),
+            PageUp => {
+                let step = self.page_scroll_step();
+                self.scroll_up(step);
+            }
+            PageDown => {
+                let step = self.page_scroll_step();
+                self.scroll_down(step);
+            }
             Esc => {
                 if self.agent_dead {
                     return AppAction::Exit;
                 }
                 if self.awaiting_rename {
                     self.awaiting_rename = false;
+                    self.text_prompt_active = false;
+                    self.composer.set_text("");
                     return AppAction::CancelRename;
+                }
+                if self.text_prompt_active {
+                    self.text_prompt_active = false;
+                    self.composer.set_text("");
+                    return AppAction::CancelPrompt;
                 }
                 if self.transcript.is_busy() {
                     return AppAction::CancelTurn;

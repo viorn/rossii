@@ -283,6 +283,11 @@ async fn connect_and_prompt_stream_updates_into_transcript() {
         init["params"]["clientCapabilities"]["_meta"]["goose"]["customNotifications"],
         true
     );
+    assert_eq!(
+        init["params"]["clientCapabilities"]["_meta"]["goose"]["toolCallLabelEnrichment"],
+        true,
+        "goose only sends LLM tool titles / toolChainSummary when the client asks for it"
+    );
     let new_session = log.iter().find(|m| m["method"] == "session/new").unwrap();
     assert_eq!(new_session["params"]["cwd"], "/tmp/work");
     assert_eq!(new_session["params"]["mcpServers"], json!([]));
@@ -1326,7 +1331,7 @@ async fn config_menu_routes_to_provider_and_effort_menus() {
         let values: Vec<&str> = menu.matching().iter().map(|i| i.value.as_str()).collect();
         assert_eq!(
             values,
-            vec!["provider", "model", "effort", "timeouts", "set", "session"]
+            vec!["provider", "model", "effort", "timeouts", "settings", "set", "session"]
         );
     }
     session.answer_choice(Some("provider".into()));
@@ -3035,5 +3040,770 @@ async fn model_switch_updates_status_context_limit() {
     assert!(status.contains("tokens 0/262144"), "{status}");
     assert!(!status.contains("65536"), "{status}");
 
+    client.stop(Duration::from_millis(200)).await;
+}
+
+fn custom_json_dir(goose_dir: &std::path::Path, models: serde_json::Value) {
+    let custom_dir = goose_dir.join("custom_providers");
+    std::fs::create_dir_all(&custom_dir).unwrap();
+    let mut entry = serde_json::Map::new();
+    entry.insert("name".into(), serde_json::json!("openai"));
+    entry.insert("engine".into(), serde_json::json!("openai"));
+    entry.insert("base_url".into(), serde_json::json!("http://127.0.0.1:9090/v1"));
+    entry.insert("api_key_env".into(), serde_json::json!(""));
+    entry.insert("models".into(), models);
+    std::fs::write(
+        custom_dir.join("openai.json"),
+        serde_json::to_string_pretty(&entry).unwrap(),
+    )
+    .unwrap();
+}
+
+fn goose_config_with_provider(goose_dir: &std::path::Path) -> std::path::PathBuf {
+    let config = goose_dir.join("config.yaml");
+    std::fs::write(
+        &config,
+        "providers:\n  openai:\n    enabled: true\n    model: gpt-5\n",
+    )
+    .unwrap();
+    config
+}
+
+#[tokio::test]
+async fn model_menu_shows_edit_entry_and_custom_model_modalities() {
+    let work = tempfile::tempdir().unwrap();
+    let goose_dir = tempfile::tempdir().unwrap();
+    let custom_json = goose_config_with_provider(goose_dir.path());
+    custom_json_dir(
+        goose_dir.path(),
+        serde_json::json!([{
+            "name": "local/qwen-tweaked",
+            "context_limit": 65536,
+            "modalities": ["text", "image"],
+            "reasoning": true
+        }]),
+    );
+
+    let (_dir, path, log) = spawn_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = Arc::new(
+        ChatSession::new(client.clone(), app.clone())
+            .with_projects_dir(work.path().to_path_buf())
+            .with_goose_config_path(custom_json),
+    );
+    session.connect(work.path().to_string_lossy().as_ref()).await.unwrap();
+    assert_eq!(app.lock().unwrap().provider(), "openai");
+
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("/model").await }
+    });
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    {
+        let a = app.lock().unwrap();
+        let items = a.choice_menu().unwrap().matching();
+        assert!(items.iter().any(|item| item.value == "!edit"), "{items:?}");
+        assert!(
+            items.iter().any(|item| item.value == "local/qwen-tweaked"
+                && item.description.as_deref() == Some("context: 65 536 · vision · reasoning · modalities: text,image")),
+            "{items:?}"
+        );
+    }
+    session.answer_choice(None);
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("model menu closes")
+        .unwrap();
+
+    client.stop(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn model_editor_context_preset_updates_provider_json() {
+    let work = tempfile::tempdir().unwrap();
+    let goose_dir = tempfile::tempdir().unwrap();
+    let custom_json = goose_config_with_provider(goose_dir.path());
+    custom_json_dir(
+        goose_dir.path(),
+        serde_json::json!([{
+            "name": "local/qwen-tweaked",
+            "context_limit": 65536,
+            "modalities": ["text", "image"],
+            "reasoning": true
+        }]),
+    );
+
+    let (_dir, path, log) = spawn_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = Arc::new(
+        ChatSession::new(client.clone(), app.clone())
+            .with_projects_dir(work.path().to_path_buf())
+            .with_goose_config_path(custom_json.clone()),
+    );
+    session.connect(work.path().to_string_lossy().as_ref()).await.unwrap();
+
+    let json_path = goose_dir.path().join("custom_providers/openai.json");
+    let read_json = || {
+        serde_json::from_str::<serde_json::Value>(
+            &std::fs::read_to_string(&json_path).unwrap(),
+        )
+        .unwrap()
+    };
+
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("/model").await }
+    });
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    session.answer_choice(Some("!edit".into()));
+
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    {
+        let a = app.lock().unwrap();
+        let items = a.choice_menu().unwrap().matching();
+        assert_eq!(a.choice_menu().unwrap().title(), "Edit model");
+        assert!(items.iter().any(|item| item.value == "local/qwen-tweaked"), "{items:?}");
+    }
+    session.answer_choice(Some("local/qwen-tweaked".into()));
+
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    {
+        let a = app.lock().unwrap();
+        assert_eq!(a.choice_menu().unwrap().title(), "Edit local/qwen-tweaked");
+        let items = a.choice_menu().unwrap().matching();
+        assert!(items.iter().any(|item| item.value == "context"), "{items:?}");
+        assert!(items.iter().any(|item| item.value == "modalities"), "{items:?}");
+        assert!(
+            items.iter().any(|item| item.value == "reasoning" && item.label == "Reasoning: on"),
+            "{items:?}"
+        );
+    }
+    session.answer_choice(Some("context".into()));
+
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    {
+        let a = app.lock().unwrap();
+        assert_eq!(a.choice_menu().unwrap().title(), "Context window");
+        let items = a.choice_menu().unwrap().matching();
+        // The stored value leads the list and is marked current.
+        assert_eq!(items[0].value, "65536");
+        assert!(items[0].label.contains("current"), "{}", items[0].label);
+        assert!(items.iter().any(|item| item.value == "128000"), "{items:?}");
+        assert!(items.iter().any(|item| item.value == "custom"), "{items:?}");
+    }
+    session.answer_choice(Some("128000".into()));
+
+    wait_for(|| has_notice(&app, "context_limit: 128 000")).await;
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("edit flow completes")
+        .unwrap();
+
+    let models_value = read_json();
+    let models_array = models_value["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "local/qwen-tweaked")
+        .unwrap();
+    assert_eq!(models_array["context_limit"], serde_json::json!(128000));
+    assert_eq!(models_array["modalities"], serde_json::json!(["text", "image"]));
+    assert_eq!(models_array["reasoning"], serde_json::json!(true));
+    assert!(!has_notice(&app, "Could not update"));
+
+    client.stop(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn model_editor_modalities_multiselect_updates_provider_json() {
+    let work = tempfile::tempdir().unwrap();
+    let goose_dir = tempfile::tempdir().unwrap();
+    let custom_json = goose_config_with_provider(goose_dir.path());
+    custom_json_dir(
+        goose_dir.path(),
+        serde_json::json!([{"name": "local/qwen-tweaked", "context_limit": 65536}]),
+    );
+
+    let (_dir, path, log) = spawn_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = Arc::new(
+        ChatSession::new(client.clone(), app.clone())
+            .with_projects_dir(work.path().to_path_buf())
+            .with_goose_config_path(custom_json.clone()),
+    );
+    session.connect(work.path().to_string_lossy().as_ref()).await.unwrap();
+
+    let json_path = goose_dir.path().join("custom_providers/openai.json");
+    let read_json = || {
+        serde_json::from_str::<serde_json::Value>(
+            &std::fs::read_to_string(&json_path).unwrap(),
+        )
+        .unwrap()
+    };
+
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("/model").await }
+    });
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    session.answer_choice(Some("!edit".into()));
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    session.answer_choice(Some("local/qwen-tweaked".into()));
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    session.answer_choice(Some("modalities".into()));
+
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    {
+        let a = app.lock().unwrap();
+        assert_eq!(a.choice_menu().unwrap().title(), "Modalities");
+        assert!(a.choice_menu().unwrap().is_multi());
+        let items = a.choice_menu().unwrap().matching();
+        let values: Vec<&str> = items.iter().map(|item| item.value.as_str()).collect();
+        assert_eq!(
+            values,
+            vec!["text", "image", "audio", "video", "documents"]
+        );
+    }
+    // The multi chooser returns the checked values joined by newline.
+    session.answer_choice(Some("text\nimage\naudio".into()));
+
+    wait_for(|| has_notice(&app, "modalities: text, image, audio")).await;
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("modalities edit completes")
+        .unwrap();
+
+    let models_value = read_json();
+    let models_array = models_value["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "local/qwen-tweaked")
+        .unwrap();
+    assert_eq!(
+        models_array["modalities"],
+        serde_json::json!(["text", "image", "audio"])
+    );
+    assert_eq!(models_array["supports_vision"], serde_json::json!(true));
+
+    client.stop(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn model_editor_context_custom_prompt_overlay_updates_provider_json() {
+    let work = tempfile::tempdir().unwrap();
+    let goose_dir = tempfile::tempdir().unwrap();
+    let custom_json = goose_config_with_provider(goose_dir.path());
+    custom_json_dir(
+        goose_dir.path(),
+        serde_json::json!([{"name": "local/qwen-tweaked", "context_limit": 65536}]),
+    );
+
+    let (_dir, path, log) = spawn_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = Arc::new(
+        ChatSession::new(client.clone(), app.clone())
+            .with_projects_dir(work.path().to_path_buf())
+            .with_goose_config_path(custom_json.clone()),
+    );
+    session.connect(work.path().to_string_lossy().as_ref()).await.unwrap();
+
+    let json_path = goose_dir.path().join("custom_providers/openai.json");
+    let read_json = || {
+        serde_json::from_str::<serde_json::Value>(
+            &std::fs::read_to_string(&json_path).unwrap(),
+        )
+        .unwrap()
+    };
+
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("/model").await }
+    });
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    session.answer_choice(Some("!edit".into()));
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    session.answer_choice(Some("local/qwen-tweaked".into()));
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    session.answer_choice(Some("context".into()));
+
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    session.answer_choice(Some("custom".into()));
+
+    // The chooser closed and the free-text overlay is now awaiting the composer.
+    wait_for(|| app.lock().unwrap().text_prompt_active()).await;
+    session.answer_text_prompt(Some("200000"));
+
+    wait_for(|| has_notice(&app, "context_limit: 200 000")).await;
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("custom context edit completes")
+        .unwrap();
+
+    let models_value = read_json();
+    let models_array = models_value["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "local/qwen-tweaked")
+        .unwrap();
+    assert_eq!(models_array["context_limit"], serde_json::json!(200000));
+    assert!(!app.lock().unwrap().text_prompt_active());
+
+    client.stop(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn model_editor_text_prompt_cancel_does_not_change_provider_json() {
+    let work = tempfile::tempdir().unwrap();
+    let goose_dir = tempfile::tempdir().unwrap();
+    let custom_json = goose_config_with_provider(goose_dir.path());
+    custom_json_dir(
+        goose_dir.path(),
+        serde_json::json!([{"name": "local/qwen-tweaked", "context_limit": 65536}]),
+    );
+
+    let (_dir, path, log) = spawn_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = Arc::new(
+        ChatSession::new(client.clone(), app.clone())
+            .with_projects_dir(work.path().to_path_buf())
+            .with_goose_config_path(custom_json.clone()),
+    );
+    session.connect(work.path().to_string_lossy().as_ref()).await.unwrap();
+
+    let json_path = goose_dir.path().join("custom_providers/openai.json");
+    let before = std::fs::read_to_string(&json_path).unwrap();
+
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("/model").await }
+    });
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    session.answer_choice(Some("!edit".into()));
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    session.answer_choice(Some("local/qwen-tweaked".into()));
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    session.answer_choice(Some("context".into()));
+
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    session.answer_choice(Some("custom".into()));
+
+    wait_for(|| app.lock().unwrap().text_prompt_active()).await;
+    session.cancel_text_prompt();
+
+    wait_for(|| has_notice(&app, "Cancelled")).await;
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("cancelled context edit completes")
+        .unwrap();
+    assert_eq!(std::fs::read_to_string(&json_path).unwrap(), before);
+
+    client.stop(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn model_editor_reasoning_toggle_updates_provider_json() {
+    let work = tempfile::tempdir().unwrap();
+    let goose_dir = tempfile::tempdir().unwrap();
+    let custom_json = goose_config_with_provider(goose_dir.path());
+    custom_json_dir(
+        goose_dir.path(),
+        serde_json::json!([{"name": "local/qwen-tweaked", "context_limit": 65536, "reasoning": true}]),
+    );
+
+    let (_dir, path, log) = spawn_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = Arc::new(
+        ChatSession::new(client.clone(), app.clone())
+            .with_projects_dir(work.path().to_path_buf())
+            .with_goose_config_path(custom_json.clone()),
+    );
+    session.connect(work.path().to_string_lossy().as_ref()).await.unwrap();
+
+    let json_path = goose_dir.path().join("custom_providers/openai.json");
+    let read_json = || {
+        serde_json::from_str::<serde_json::Value>(
+            &std::fs::read_to_string(&json_path).unwrap(),
+        )
+        .unwrap()
+    };
+
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("/model").await }
+    });
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    session.answer_choice(Some("!edit".into()));
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    session.answer_choice(Some("local/qwen-tweaked".into()));
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    session.answer_choice(Some("reasoning".into()));
+
+    wait_for(|| has_notice(&app, "reasoning: off")).await;
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("reasoning toggle completes")
+        .unwrap();
+
+    let models_value = read_json();
+    let models_array = models_value["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|m| m["name"] == "local/qwen-tweaked")
+        .unwrap();
+    assert!(models_array.get("reasoning").is_none());
+
+    client.stop(Duration::from_millis(200)).await;
+}
+
+// ─── Local settings + Settings menu ─────────────────────────────────────────
+
+#[tokio::test]
+async fn initialize_capability_follows_tool_labels_setting() {
+    let config_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        config_dir.path().join("config.json"),
+        r#"{"tool_call_label_enrichment": false}"#,
+    )
+    .unwrap();
+    let (_dir, path, log) = spawn_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = ChatSession::new(client.clone(), app.clone())
+        .with_config_dir(config_dir.path().to_path_buf());
+    session.connect("/tmp/work").await.unwrap();
+
+    let log = read_log(&log);
+    let init = log.iter().find(|m| m["method"] == "initialize").unwrap();
+    assert_eq!(
+        init["params"]["clientCapabilities"]["_meta"]["goose"]["toolCallLabelEnrichment"],
+        false
+    );
+    assert_eq!(
+        init["params"]["clientCapabilities"]["_meta"]["goose"]["customNotifications"],
+        true
+    );
+    client.stop(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn settings_menu_edits_local_settings_and_persists() {
+    let projects = tempfile::tempdir().unwrap();
+    let config_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        config_dir.path().join("config.json"),
+        r#"{"default_mode": "no-worktree"}"#,
+    )
+    .unwrap();
+    let (_dir, path, log) = spawn_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = Arc::new(
+        ChatSession::new(client.clone(), app.clone())
+            .with_projects_dir(projects.path().to_path_buf())
+            .with_config_dir(config_dir.path().to_path_buf()),
+    );
+    session.connect("/tmp/work").await.unwrap();
+
+    // /config → Configuration menu offers Settings.
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("/config").await }
+    });
+    wait_for(|| app.lock().unwrap().choice_menu().is_some()).await;
+    {
+        let a = app.lock().unwrap();
+        let values: Vec<String> = a
+            .choice_menu()
+            .unwrap()
+            .matching()
+            .iter()
+            .map(|item| item.value.clone())
+            .collect();
+        assert!(values.contains(&"settings".to_string()), "{values:?}");
+    }
+    session.answer_choice(Some("settings".into()));
+    wait_for(|| {
+        app.lock()
+            .unwrap()
+            .choice_menu()
+            .map(|menu| menu.title() == "Settings")
+            .unwrap_or(false)
+    })
+    .await;
+    {
+        let a = app.lock().unwrap();
+        let menu = a.choice_menu().unwrap();
+        let values: Vec<String> = menu.matching().iter().map(|i| i.value.clone()).collect();
+        assert_eq!(
+            values,
+            vec!["tool_labels", "blocks", "steer", "wheel", "page", "cancel"]
+        );
+        let labels = menu.matching().into_iter().find(|i| i.value == "tool_labels").unwrap();
+        assert!(labels.label.contains("on"), "{labels:?}");
+        let steer = menu.matching().into_iter().find(|i| i.value == "steer").unwrap();
+        assert!(steer.label.contains("on"), "{steer:?}");
+        let wheel = menu.matching().into_iter().find(|i| i.value == "wheel").unwrap();
+        assert!(wheel.label.contains("1 line"), "{wheel:?}");
+        let page = menu.matching().into_iter().find(|i| i.value == "page").unwrap();
+        assert!(page.label.contains("page"), "{page:?}");
+    }
+    session.answer_choice(Some("tool_labels".into()));
+    wait_for(|| {
+        app.lock()
+            .unwrap()
+            .choice_menu()
+            .map(|menu| menu.title() == "Tool titles")
+            .unwrap_or(false)
+    })
+    .await;
+    session.answer_choice(Some("off".into()));
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("settings menu finishes")
+        .unwrap();
+
+    let read_config = || -> Value {
+        serde_json::from_str(
+            &std::fs::read_to_string(config_dir.path().join("config.json")).unwrap(),
+        )
+        .unwrap()
+    };
+    assert_eq!(read_config()["tool_call_label_enrichment"], false);
+    assert_eq!(read_config()["default_mode"], "no-worktree");
+    assert!(
+        has_notice(&app, "Tool titles: off"),
+        "{:?}",
+        notice_texts(&app)
+    );
+
+    // /settings opens the Settings menu directly.
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("/settings").await }
+    });
+    wait_for(|| {
+        app.lock()
+            .unwrap()
+            .choice_menu()
+            .map(|menu| menu.title() == "Settings")
+            .unwrap_or(false)
+    })
+    .await;
+    session.answer_choice(Some("blocks".into()));
+    wait_for(|| {
+        app.lock()
+            .unwrap()
+            .choice_menu()
+            .map(|menu| menu.title() == "Block mode")
+            .unwrap_or(false)
+    })
+    .await;
+    session.answer_choice(Some("open".into()));
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("block mode saved")
+        .unwrap();
+    assert_eq!(read_config()["acp_blocks"], "open");
+
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("/settings").await }
+    });
+    wait_for(|| {
+        app.lock()
+            .unwrap()
+            .choice_menu()
+            .map(|menu| menu.title() == "Settings")
+            .unwrap_or(false)
+    })
+    .await;
+    session.answer_choice(Some("steer".into()));
+    wait_for(|| {
+        app.lock()
+            .unwrap()
+            .choice_menu()
+            .map(|menu| menu.title() == "Steering")
+            .unwrap_or(false)
+    })
+    .await;
+    session.answer_choice(Some("off".into()));
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("steering saved")
+        .unwrap();
+    assert_eq!(read_config()["acp_steer"], false);
+    assert_eq!(read_config()["default_mode"], "no-worktree");
+
+    // Wheel step: applies immediately and persists.
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("/settings").await }
+    });
+    wait_for(|| {
+        app.lock()
+            .unwrap()
+            .choice_menu()
+            .map(|menu| menu.title() == "Settings")
+            .unwrap_or(false)
+    })
+    .await;
+    session.answer_choice(Some("wheel".into()));
+    wait_for(|| {
+        app.lock()
+            .unwrap()
+            .choice_menu()
+            .map(|menu| menu.title() == "Wheel step")
+            .unwrap_or(false)
+    })
+    .await;
+    {
+        let a = app.lock().unwrap();
+        let values: Vec<String> = a
+            .choice_menu()
+            .unwrap()
+            .matching()
+            .iter()
+            .map(|item| item.value.clone())
+            .collect();
+        assert_eq!(values, vec!["1", "2", "3", "cancel"]);
+    }
+    session.answer_choice(Some("3".into()));
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("wheel step saved")
+        .unwrap();
+    assert_eq!(read_config()["scroll_wheel_lines"], 3);
+    assert_eq!(app.lock().unwrap().scroll_wheel_lines(), 3);
+    assert!(has_notice(&app, "Wheel step: 3 lines"), "{:?}", notice_texts(&app));
+
+    // Page step: whole page (default) or fixed lines; applies immediately.
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("/settings").await }
+    });
+    wait_for(|| {
+        app.lock()
+            .unwrap()
+            .choice_menu()
+            .map(|menu| menu.title() == "Settings")
+            .unwrap_or(false)
+    })
+    .await;
+    session.answer_choice(Some("page".into()));
+    wait_for(|| {
+        app.lock()
+            .unwrap()
+            .choice_menu()
+            .map(|menu| menu.title() == "Page step")
+            .unwrap_or(false)
+    })
+    .await;
+    session.answer_choice(Some("10".into()));
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("page step saved")
+        .unwrap();
+    assert_eq!(read_config()["scroll_page"], 10);
+    assert_eq!(
+        app.lock().unwrap().scroll_page(),
+        rossii::rossii_config::ScrollPage::Lines(10)
+    );
+    assert!(has_notice(&app, "Page step: 10 lines"), "{:?}", notice_texts(&app));
+
+    client.stop(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn scroll_settings_are_applied_on_connect() {
+    let config_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        config_dir.path().join("config.json"),
+        r#"{"scroll_wheel_lines":2,"scroll_page":20}"#,
+    )
+    .unwrap();
+    let (_dir, path, log) = spawn_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = ChatSession::new(client.clone(), app.clone())
+        .with_config_dir(config_dir.path().to_path_buf());
+    session.connect("/tmp/work").await.unwrap();
+
+    let a = app.lock().unwrap();
+    assert_eq!(a.scroll_wheel_lines(), 2);
+    assert_eq!(
+        a.scroll_page(),
+        rossii::rossii_config::ScrollPage::Lines(20)
+    );
+    drop(a);
+    client.stop(Duration::from_millis(200)).await;
+}
+
+#[tokio::test]
+async fn steering_can_be_disabled_via_settings_file() {
+    let config_dir = tempfile::tempdir().unwrap();
+    std::fs::write(
+        config_dir.path().join("config.json"),
+        r#"{"acp_steer": false}"#,
+    )
+    .unwrap();
+    let (_dir, path, log) = spawn_agent();
+    let client = Arc::new(AcpClient::spawn(options(&path, &log)).unwrap());
+    let app = Arc::new(Mutex::new(ChatApp::new(BlockMode::Closed)));
+    let session = Arc::new(
+        ChatSession::new(client.clone(), app.clone())
+            .with_config_dir(config_dir.path().to_path_buf()),
+    );
+    session.connect("/tmp/work").await.unwrap();
+
+    let submitter = tokio::spawn({
+        let session = session.clone();
+        async move { session.submit("steerable prompt").await }
+    });
+    wait_for(|| {
+        let a = app.lock().unwrap();
+        a.transcript().is_busy() && a.transcript().active_run_id() == Some("run-1")
+    })
+    .await;
+
+    session.submit("extra context").await;
+    assert!(
+        !app.lock()
+            .unwrap()
+            .transcript()
+            .entries()
+            .iter()
+            .any(|entry| match entry {
+                Entry::Steer { .. } => true,
+                Entry::UserLine { text } => text == "extra context",
+                _ => false,
+            }),
+        "no steer line when steering is off"
+    );
+    assert!(has_notice(&app, "Steering is off"), "{:?}", notice_texts(&app));
+    assert_eq!(
+        app.lock().unwrap().composer().text(),
+        "extra context",
+        "the draft goes back to the composer"
+    );
+
+    session.cancel().await;
+    tokio::time::timeout(Duration::from_secs(3), submitter)
+        .await
+        .expect("turn should finish")
+        .unwrap();
+    let log = read_log(&log);
+    assert!(
+        !log.iter().any(|m| m["method"] == "_goose/unstable/session/steer"),
+        "steering disabled: no steer request"
+    );
     client.stop(Duration::from_millis(200)).await;
 }

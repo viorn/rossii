@@ -30,6 +30,10 @@ pub struct ApiModelInfo {
     /// True when the provider advertises a reasoning/thinking mode (LocalAI
     /// capabilities list `thinking`; goose's JSON field is `reasoning`).
     pub supports_reasoning: Option<bool>,
+    /// Input modalities reported by the API (`text`, `image`, …), lowercased.
+    /// goose's JSON has no dedicated field, so `modalities` gets persisted
+    /// next to `supports_vision` for the TUI editor.
+    pub input_modalities: Option<Vec<String>>,
 }
 
 /// `<base_url>/models` when the base already ends in `/v1`, else
@@ -100,12 +104,13 @@ fn extract_context_limit(model: &Value) -> Option<u64> {
 
 fn normalize_modalities(list: &Value) -> Option<Vec<String>> {
     let array = list.as_array()?;
-    let modalities: Vec<String> = array
+    let mut modalities: Vec<String> = array
         .iter()
         .filter_map(Value::as_str)
         .map(|item| item.trim().to_lowercase())
         .filter(|item| !item.is_empty())
         .collect();
+    modalities.dedup();
     if modalities.is_empty() {
         None
     } else {
@@ -196,6 +201,7 @@ pub fn parse_models_response(body: &str) -> Result<Vec<ApiModelInfo>, String> {
             context_limit: extract_context_limit(entry),
             supports_vision,
             supports_reasoning: extract_supports_reasoning(entry),
+            input_modalities: input_modalities.clone(),
         });
     }
     models.sort_by(|a, b| a.id.cmp(&b.id));
@@ -216,6 +222,9 @@ fn merge_capabilities(models: &mut [ApiModelInfo], capabilities: &[ApiModelInfo]
         }
         if model.supports_reasoning.is_none() {
             model.supports_reasoning = extra.supports_reasoning;
+        }
+        if model.input_modalities.is_none() {
+            model.input_modalities = extra.input_modalities.clone();
         }
     }
 }

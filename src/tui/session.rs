@@ -20,12 +20,16 @@ use crate::acp::extensions::McpServer;
 use crate::goose_extensions::list_goose_extensions;
 use crate::models::{ApiModelInfo, fetch_models};
 use crate::provider_config::{
-    ProviderInfo, add_model_to_custom_provider_json, current_provider_config,
-    get_custom_provider_models, is_model_in_custom_provider_json, model_context_limit,
+    ProviderInfo, add_model_to_custom_provider_json, custom_provider_json_exists,
+    current_provider_config, get_custom_provider_models, is_model_in_custom_provider_json,
+    model_context_limit, update_model_in_custom_provider_json, KNOWN_MODALITIES,
 };
 use crate::rossii_config::{
-    DEFAULT_PROFILE_SENTINEL, SessionSet, get_session_set, list_session_sets, resolve_config_dir,
+    DEFAULT_PROFILE_SENTINEL, ScrollPage, SessionSet, get_session_set, list_session_sets,
+    read_rossii_settings, resolve_acp_blocks, resolve_acp_steer, resolve_config_dir,
+    resolve_tool_label_enrichment, write_rossii_setting,
 };
+use crate::acp::block_mode::parse_block_mode;
 use crate::acp::handlers::{
     ChatPromptHandlers, PermissionBroker, permission_prompt_from_params,
     permission_response,
@@ -56,9 +60,9 @@ use crate::sessions::{
     list_sessions_from_db, list_user_messages, project_session_dirs, working_dir_matches,
 };
 use crate::tui::app::{ChatApp, ChoiceItem, ChoiceMenu};
-use crate::util::{ProcessEnv, env_value, format_number};
+use crate::util::{Environment, ProcessEnv, format_number};
 
-const CHAT_COMMANDS_LINE: &str = "The chat: /config /model /provider /set /session /rename /fork /think /tool /work /timeout /edit /fetch /help";
+const CHAT_COMMANDS_LINE: &str = "The chat: /config /settings /model /provider /set /session /rename /fork /think /tool /work /timeout /edit /fetch /help";
 
 /// Project-meta set key (`""` = None, `__default__` = goose's profile) → the
 /// set menu's own values (`none` / `default`).
@@ -104,6 +108,11 @@ fn format_message_time(timestamp: i64) -> String {
 struct PendingPermission {
     params: Value,
     responder: oneshot::Sender<Value>,
+}
+
+/// A free-text overlay request (context-window size) awaiting the composer.
+struct TextPromptRequest {
+    responder: oneshot::Sender<Option<String>>,
 }
 
 struct PermissionState {
@@ -308,6 +317,39 @@ fn provider_option_available(options: &[Value], provider: &str) -> bool {
             .any(|entry| entry.get("value").and_then(Value::as_str) == Some(provider))
 }
 
+/// `1 line` / `3 lines`.
+fn lines_label(lines: usize) -> String {
+    format!("{lines} {}", if lines == 1 { "line" } else { "lines" })
+}
+
+fn scroll_page_label(page: ScrollPage) -> String {
+    match page {
+        ScrollPage::Page => "page".to_string(),
+        ScrollPage::Lines(lines) => lines_label(lines),
+    }
+}
+
+/// On/Off choices for a boolean setting; the current value is marked.
+fn on_off_items(current: bool) -> Vec<ChoiceItem> {
+    vec![
+        ChoiceItem {
+            value: "on".into(),
+            label: "On".into(),
+            description: current.then(|| "current".to_string()),
+        },
+        ChoiceItem {
+            value: "off".into(),
+            label: "Off".into(),
+            description: (!current).then(|| "current".to_string()),
+        },
+        ChoiceItem {
+            value: "cancel".into(),
+            label: "Cancel".into(),
+            description: None,
+        },
+    ]
+}
+
 fn option_choices(option: &Value) -> Vec<ChoiceItem> {
     let current = option.get("currentValue").and_then(Value::as_str);
     option
@@ -364,6 +406,7 @@ pub struct ChatSession {
     steer_disabled_hint_shown: AtomicBool,
     steer_unsupported_warned: AtomicBool,
     choice: Mutex<Option<oneshot::Sender<Option<String>>>>,
+    text_prompt: Mutex<Option<TextPromptRequest>>,
     awaiting_rename: AtomicBool,
     agent_dead: Arc<AtomicBool>,
     stderr_tail: Arc<Mutex<VecDeque<String>>>,
@@ -391,6 +434,7 @@ impl ChatSession {
             steer_disabled_hint_shown: AtomicBool::new(false),
             steer_unsupported_warned: AtomicBool::new(false),
             choice: Mutex::new(None),
+            text_prompt: Mutex::new(None),
             awaiting_rename: AtomicBool::new(false),
             agent_dead: Arc::new(AtomicBool::new(false)),
             stderr_tail: Arc::new(Mutex::new(VecDeque::new())),
@@ -518,8 +562,10 @@ impl ChatSession {
     /// Multi-select chooser: Space toggles items, Enter confirms the checked
     /// ones. Returns the checked values (`None` = cancelled, `Some(vec![])` =
     /// confirmed with nothing checked).
-    async fn choose_multi(&self, title: &str, items: Vec<ChoiceItem>) -> Option<Vec<String>> {
-        let joined = self.choose_menu(ChoiceMenu::multi(title, items)).await?;
+    async fn choose_multi(&self, title: &str, items: Vec<ChoiceItem>, checked: Vec<String>) -> Option<Vec<String>> {
+        let joined = self
+            .choose_menu(ChoiceMenu::multi(title, items).with_checked(checked))
+            .await?;
         Some(
             joined
                 .split('\n')
@@ -676,11 +722,23 @@ impl ChatSession {
         cwd: &str,
         mode: StartupMode,
     ) -> Result<String, AcpError> {
-        lock_app(&self.app).set_cwd(cwd);
+        {
+            let mut app = lock_app(&self.app);
+            app.set_cwd(cwd);
+            // Transcript scroll step is a local UI preference; apply it from
+            // config.json on connect (the Settings menu updates it live too).
+            let settings = read_rossii_settings(&self.config_path());
+            app.set_scroll_wheel_lines(settings.scroll_wheel_lines);
+            app.set_scroll_page(settings.scroll_page);
+        }
+        let tool_labels = resolve_tool_label_enrichment(&self.config_path(), &ProcessEnv);
         self.client
             .initialize(json!({
                 "fs": {"readTextFile": true, "writeTextFile": true},
-                "_meta": {"goose": {"customNotifications": true}}
+                "_meta": {"goose": {
+                    "customNotifications": true,
+                    "toolCallLabelEnrichment": tool_labels
+                }}
             }))
             .await?;
         self.configure_startup_set(cwd);
@@ -838,6 +896,7 @@ impl ChatSession {
                     .choose_multi(
                         "Select sessions to delete (Space to toggle, Enter to confirm)",
                         items,
+                        Vec::new(),
                     )
                     .await;
                 let Some(picked) = picked.filter(|picked| !picked.is_empty()) else {
@@ -1193,6 +1252,11 @@ impl ChatSession {
                 return;
             }
         }
+        if let Some(responder) = self.take_text_prompt() {
+            responder.send(Some(text.to_string())).ok();
+            self.wake.notify_one();
+            return;
+        }
         if text.starts_with('/') && self.handle_local_command(text).await {
             self.wake.notify_one();
             return;
@@ -1232,15 +1296,13 @@ impl ChatSession {
             return;
         }
 
-        let steering_enabled = env_value("ACP_STEER")
-            .map(|value| value != "0")
-            .unwrap_or(true);
+        let steering_enabled = resolve_acp_steer(&self.config_path(), &ProcessEnv);
         if !steering_enabled {
             let mut app = lock_app(&self.app);
             let _ = restore_draft(&mut app, text);
             if !self.steer_disabled_hint_shown.swap(true, Ordering::SeqCst) {
                 app.transcript_mut().notice(
-                    "Steering is off (ROSSII_ACP_STEER=0): press Esc to cancel the turn before sending.",
+                    "Steering is off (ROSSII_ACP_STEER=0 or acp_steer=false in settings): press Esc to cancel the turn before sending.",
                 );
             }
             drop(app);
@@ -1579,8 +1641,12 @@ impl ChatSession {
                 self.apply_timeout_command(&args);
                 true
             }
-            "config" | "settings" | "setting" => {
+            "config" => {
                 self.show_config_menu().await;
+                true
+            }
+            "settings" | "setting" => {
+                self.show_settings_menu().await;
                 true
             }
             "model" => {
@@ -1684,7 +1750,254 @@ impl ChatSession {
         self.wake.notify_one();
     }
 
+    /// Ask the user for a free-text value through the composer (the same
+    /// overlay mechanism the session rename uses). `prefill` seeds the
+    /// composer; Esc (or an empty submit) cancels and yields `None`.
+    async fn prompt_text(&self, title: &str, prefill: &str) -> Option<String> {
+        let (sender, receiver) = oneshot::channel();
+        self.text_prompt.lock().unwrap().replace(TextPromptRequest {
+            responder: sender,
+        });
+        {
+            let mut app = lock_app(&self.app);
+            app.composer_mut().set_text(prefill);
+            app.transcript_mut().notice(&format!("✎ {title} — type the value and press Enter (Esc cancels)"));
+            app.set_text_prompt_active(true);
+        }
+        self.wake.notify_one();
+        receiver.await.ok().flatten()
+    }
+
+    fn take_text_prompt(&self) -> Option<oneshot::Sender<Option<String>>> {
+        let mut app = lock_app(&self.app);
+        app.set_text_prompt_active(false);
+        app.composer_mut().set_text("");
+        self.text_prompt.lock().unwrap().take().map(|request| request.responder)
+    }
+
+    /// Esc while a free-text overlay is active.
+    pub fn cancel_text_prompt(&self) {
+        if let Some(responder) = self.take_text_prompt() {
+            self.notice_plain("✎ Cancelled.");
+            let _ = responder.send(None);
+            self.wake.notify_one();
+        }
+    }
+
+    /// Test/UI hook: resolve the active free-text overlay with `value`
+    /// (`None` = cancelled), the same way Enter/Esc do from the real loop.
+    pub fn answer_text_prompt(&self, value: Option<&str>) {
+        if let Some(responder) = self.take_text_prompt() {
+            let _ = responder.send(value.map(str::to_string));
+            self.wake.notify_one();
+        }
+    }
+
     // ─── Overlay menus ──────────────────────────────────────────────────────
+
+    /// Local rossii settings (`config.json`, env overrides win). `/settings`
+    /// opens this menu directly; `/config` also links to it.
+    async fn show_settings_menu(&self) {
+        let config_path = self.config_path();
+        let env = ProcessEnv;
+        let labels = resolve_tool_label_enrichment(&config_path, &env);
+        let blocks = parse_block_mode(resolve_acp_blocks(&config_path, &env).as_deref()).mode;
+        let steer = resolve_acp_steer(&config_path, &env);
+        let scroll = read_rossii_settings(&config_path);
+        let wheel = scroll.scroll_wheel_lines;
+        let page = scroll.scroll_page;
+        let source = |name: &str, hint: &str| -> Option<String> {
+            match env.var_name(name) {
+                Some(var) => Some(format!("set by env {var}")),
+                None => Some(hint.to_string()),
+            }
+        };
+        let items = vec![
+            ChoiceItem {
+                value: "tool_labels".into(),
+                label: format!("Tool titles — {}", if labels { "on" } else { "off" }),
+                description: source(
+                    "ACP_TOOL_LABELS",
+                    "goose LLM titles for tool calls (restart to apply)",
+                ),
+            },
+            ChoiceItem {
+                value: "blocks".into(),
+                label: format!("Block mode — {}", blocks.as_str()),
+                description: source("ACP_BLOCKS", "live / open / done / closed (restart to apply)"),
+            },
+            ChoiceItem {
+                value: "steer".into(),
+                label: format!("Steering — {}", if steer { "on" } else { "off" }),
+                description: source("ACP_STEER", "Enter steers a running turn"),
+            },
+            ChoiceItem {
+                value: "wheel".into(),
+                label: format!("Wheel step — {}", lines_label(wheel)),
+                description: Some("lines per mouse wheel notch".into()),
+            },
+            ChoiceItem {
+                value: "page".into(),
+                label: format!("Page step — {}", scroll_page_label(page)),
+                description: Some("PageUp / PageDown step".into()),
+            },
+            ChoiceItem {
+                value: "cancel".into(),
+                label: "Cancel".into(),
+                description: None,
+            },
+        ];
+        let Some(value) = self.choose("Settings", items).await else {
+            return;
+        };
+        match value.as_str() {
+            "tool_labels" => {
+                let items = on_off_items(labels);
+                if let Some(pick) = self.choose("Tool titles", items).await {
+                    if pick != "cancel" {
+                        let enabled = pick == "on";
+                        if write_rossii_setting(
+                            &config_path,
+                            "tool_call_label_enrichment",
+                            json!(enabled),
+                        ) {
+                            self.notice_plain(&format!(
+                                "⚙ Tool titles: {} (restart to apply)",
+                                if enabled { "on" } else { "off" }
+                            ));
+                        } else {
+                            self.notice_warning(
+                                "⚠ Could not write config.json — tool titles left unchanged.",
+                            );
+                        }
+                    }
+                }
+            }
+            "blocks" => {
+                let items = ["live", "open", "done", "closed"]
+                    .into_iter()
+                    .map(|mode| ChoiceItem {
+                        value: mode.to_string(),
+                        label: mode.to_string(),
+                        description: (mode == blocks.as_str()).then(|| "current".to_string()),
+                    })
+                    .chain(std::iter::once(ChoiceItem {
+                        value: "cancel".into(),
+                        label: "Cancel".into(),
+                        description: None,
+                    }))
+                    .collect();
+                if let Some(pick) = self.choose("Block mode", items).await {
+                    if pick != "cancel" {
+                        if write_rossii_setting(&config_path, "acp_blocks", json!(pick)) {
+                            self.notice_plain(&format!(
+                                "⚙ Block mode: {pick} (restart to apply)"
+                            ));
+                        } else {
+                            self.notice_warning(
+                                "⚠ Could not write config.json — block mode left unchanged.",
+                            );
+                        }
+                    }
+                }
+            }
+            "steer" => {
+                let items = on_off_items(steer);
+                if let Some(pick) = self.choose("Steering", items).await {
+                    if pick != "cancel" {
+                        let enabled = pick == "on";
+                        if write_rossii_setting(&config_path, "acp_steer", json!(enabled)) {
+                            self.notice_plain(&format!(
+                                "⚙ Steering: {}",
+                                if enabled { "on" } else { "off" }
+                            ));
+                        } else {
+                            self.notice_warning(
+                                "⚠ Could not write config.json — steering left unchanged.",
+                            );
+                        }
+                    }
+                }
+            }
+            "wheel" => {
+                let items = [1usize, 2, 3]
+                    .into_iter()
+                    .map(|lines| ChoiceItem {
+                        value: lines.to_string(),
+                        label: lines_label(lines),
+                        description: (lines == wheel).then(|| "current".to_string()),
+                    })
+                    .chain(std::iter::once(ChoiceItem {
+                        value: "cancel".into(),
+                        label: "Cancel".into(),
+                        description: None,
+                    }))
+                    .collect();
+                if let Some(pick) = self.choose("Wheel step", items).await {
+                    if pick != "cancel" {
+                        if let Ok(lines) = pick.parse::<usize>() {
+                            if write_rossii_setting(&config_path, "scroll_wheel_lines", json!(lines))
+                            {
+                                lock_app(&self.app).set_scroll_wheel_lines(lines);
+                                self.notice_plain(&format!(
+                                    "⚙ Wheel step: {}",
+                                    lines_label(lines)
+                                ));
+                            } else {
+                                self.notice_warning(
+                                    "⚠ Could not write config.json — wheel step left unchanged.",
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+            "page" => {
+                let choices: [(String, ScrollPage, String); 2] = [
+                    ("page".into(), ScrollPage::Page, "Page (viewport − 4)".into()),
+                    ("10".into(), ScrollPage::Lines(10), "10 lines".into()),
+                ];
+                let items = choices
+                    .iter()
+                    .map(|(value, mode, label)| ChoiceItem {
+                        value: value.clone(),
+                        label: label.clone(),
+                        description: (*mode == page).then(|| "current".to_string()),
+                    })
+                    .chain(std::iter::once(ChoiceItem {
+                        value: "cancel".into(),
+                        label: "Cancel".into(),
+                        description: None,
+                    }))
+                    .collect();
+                if let Some(pick) = self.choose("Page step", items).await {
+                    if pick != "cancel" {
+                        let mode = choices
+                            .iter()
+                            .find(|(value, _, _)| *value == pick)
+                            .map(|(_, mode, _)| *mode)
+                            .unwrap_or(ScrollPage::Page);
+                        let json_value = match mode {
+                            ScrollPage::Page => json!("page"),
+                            ScrollPage::Lines(lines) => json!(lines),
+                        };
+                        if write_rossii_setting(&config_path, "scroll_page", json_value) {
+                            lock_app(&self.app).set_scroll_page(mode);
+                            self.notice_plain(&format!(
+                                "⚙ Page step: {}",
+                                scroll_page_label(mode)
+                            ));
+                        } else {
+                            self.notice_warning(
+                                "⚠ Could not write config.json — page step left unchanged.",
+                            );
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
 
     async fn show_config_menu(&self) {
         let items = [
@@ -1692,6 +2005,7 @@ impl ChatSession {
             ("model", "Change Model"),
             ("effort", "Change Thinking Effort"),
             ("timeouts", "Change Timeouts"),
+            ("settings", "Settings"),
             ("set", "Change Set"),
             ("session", "Change Session"),
         ]
@@ -1710,6 +2024,7 @@ impl ChatSession {
             "model" => self.show_model_menu().await,
             "effort" => self.show_effort_menu().await,
             "timeouts" => self.show_timeouts_menu().await,
+            "settings" => self.show_settings_menu().await,
             "set" => self.show_set_menu().await,
             "session" => self.show_session_menu().await,
             _ => {}
@@ -1773,12 +2088,11 @@ impl ChatSession {
             )
         };
         let goose_options = goose_model_options(&options);
-        // Only `custom_*` providers keep a JSON model list.
-        let custom_models: Vec<CustomProviderModelOption> = if current_provider.starts_with("custom_") {
-            get_custom_provider_models(&self.goose_custom_providers_dir(), &current_provider)
-        } else {
-            Vec::new()
-        };
+        // Any provider with a `custom_providers/<provider>.json` keeps a model
+        // list there (not only `custom_*` names): fetched models land in it and
+        // the editor persists per-model parameters into it.
+        let custom_models = get_custom_provider_models(&self.goose_custom_providers_dir(), &current_provider);
+        let has_json = custom_provider_json_exists(&self.goose_custom_providers_dir(), &current_provider);
         let history = self
             .read_project_meta()
             .and_then(|meta| meta.model_history.get(&current_provider).cloned())
@@ -1810,10 +2124,17 @@ impl ChatSession {
                 "goose reported no model list for this session — fetch it from the provider, or use /model <name>.",
             );
         }
+        if has_json || !custom_models.is_empty() {
+            items.push(ChoiceItem {
+                value: "!edit".into(),
+                label: "✎ Edit model…".into(),
+                description: Some(current_provider.clone()),
+            });
+        }
         items.push(ChoiceItem {
             value: "!fetch".into(),
             label: "🔄 Fetch models from API".into(),
-            description: Some(current_provider),
+            description: Some(current_provider.clone()),
         });
         items.push(ChoiceItem {
             value: "cancel".into(),
@@ -1826,9 +2147,254 @@ impl ChatSession {
         match value.as_str() {
             "cancel" => {}
             "!fetch" => self.fetch_models_for_current_provider().await,
+            "!edit" => self.show_model_edit_menu().await,
             model => {
                 self.apply_config_change(ConfigChange::Model, model).await;
             }
+        }
+    }
+
+    /// Pick a model stored in `custom_providers/<provider>.json` to edit.
+    async fn show_model_edit_menu(&self) {
+        let provider = lock_app(&self.app).provider().to_string();
+        let custom_dir = self.goose_custom_providers_dir();
+        let mut models = get_custom_provider_models(&custom_dir, &provider);
+        if models.is_empty() && custom_provider_json_exists(&custom_dir, &provider) {
+            // The JSON exists but lists nothing: offer to create an entry for
+            // the current model so its parameters can be tweaked anyway.
+            let current = lock_app(&self.app).model().to_string();
+            if !current.is_empty() {
+                models.push(CustomProviderModelOption {
+                    name: current.clone(),
+                    context_limit: None,
+                    supports_vision: false,
+                    supports_reasoning: false,
+                    modalities: Vec::new(),
+                });
+            }
+        }
+        if models.is_empty() {
+            self.notice_warning(&format!(
+                "No stored models to edit for {provider} — fetch some with /model !fetch first (they land in custom_providers/{provider}.json)."
+            ));
+            return;
+        }
+        let current = lock_app(&self.app).model().to_string();
+        let mut items: Vec<ChoiceItem> = models
+            .iter()
+            .map(|model| {
+                let mut details = Vec::new();
+                if let Some(limit) = model.context_limit.filter(|limit| *limit > 0) {
+                    details.push(format!("context: {}", format_number(limit)));
+                }
+                if !model.modalities.is_empty() {
+                    details.push(format!("modalities: {}", model.modalities.join(",")));
+                }
+                if model.supports_reasoning {
+                    details.push("reasoning".into());
+                }
+                if model.name == current {
+                    details.push("current".into());
+                }
+                ChoiceItem {
+                    value: model.name.clone(),
+                    label: model.name.clone(),
+                    description: if details.is_empty() {
+                        None
+                    } else {
+                        Some(details.join(" · "))
+                    },
+                }
+            })
+            .collect();
+        items.push(ChoiceItem {
+            value: "cancel".into(),
+            label: "Cancel".into(),
+            description: None,
+        });
+        let Some(model) = self.choose("Edit model", items).await else {
+            return;
+        };
+        if model != "cancel" {
+            self.show_model_editor(&provider, &model).await;
+        }
+    }
+
+    /// The per-model editor: context window, input modalities, reasoning.
+    async fn show_model_editor(&self, provider: &str, model: &str) {
+        let custom_dir = self.goose_custom_providers_dir();
+        let stored = get_custom_provider_models(&custom_dir, provider)
+            .into_iter()
+            .find(|entry| entry.name == model)
+            .unwrap_or_else(|| CustomProviderModelOption {
+                name: model.to_string(),
+                context_limit: None,
+                supports_vision: false,
+                supports_reasoning: false,
+                modalities: Vec::new(),
+            });
+        let mut items = Vec::new();
+        let context_label = stored
+            .context_limit
+            .map_or_else(|| "default (128 000)".to_string(), |limit| format_number(limit));
+        items.push(ChoiceItem {
+            value: "context".into(),
+            label: "Context window…".into(),
+            description: Some(context_label),
+        });
+        let modalities_label = if stored.modalities.is_empty() {
+            "none".to_string()
+        } else {
+            stored.modalities.join(", ")
+        };
+        items.push(ChoiceItem {
+            value: "modalities".into(),
+            label: "Modalities…".into(),
+            description: Some(modalities_label),
+        });
+        items.push(ChoiceItem {
+            value: "reasoning".into(),
+            label: if stored.supports_reasoning {
+                "Reasoning: on".into()
+            } else {
+                "Reasoning: off".into()
+            },
+            description: None,
+        });
+        items.push(ChoiceItem {
+            value: "cancel".into(),
+            label: "Cancel".into(),
+            description: None,
+        });
+        let title = format!("Edit {model}");
+        let Some(choice) = self.choose(&title, items).await else {
+            return;
+        };
+        match choice.as_str() {
+            "context" => self.edit_model_context(provider, model, stored.context_limit).await,
+            "modalities" => self.edit_model_modalities(provider, model, &stored.modalities).await,
+            "reasoning" => {
+                if update_model_in_custom_provider_json(
+                    &custom_dir,
+                    provider,
+                    model,
+                    None,
+                    None,
+                    None,
+                    Some(!stored.supports_reasoning),
+                ) {
+                    self.notice_plain(&format!(
+                        "⚙ {model}: reasoning: {}",
+                        if !stored.supports_reasoning { "on" } else { "off" }
+                    ));
+                    self.wake.notify_one();
+                } else {
+                    self.notice_warning(&format!("Could not update custom_providers/{provider}.json for {model}."));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Context-window chooser: the stored value first, then ready presets,
+    /// then a free "Custom…" value through the composer overlay.
+    async fn edit_model_context(&self, provider: &str, model: &str, current: Option<u64>) {
+        const PRESETS: &[u64] = &[
+            4096, 8192, 16384, 32768, 65536, 98304, 128000, 196608, 200000, 256000, 327680,
+            400000, 1_000_000,
+        ];
+        let mut values: Vec<u64> = Vec::new();
+        if let Some(limit) = current {
+            values.push(limit);
+        }
+        values.extend(PRESETS.iter().copied());
+        values.dedup();
+        let mut items: Vec<ChoiceItem> = values
+            .iter()
+            .map(|limit| {
+                let label = if current == Some(*limit) {
+                    format!("✦ {} (current)", format_number(*limit))
+                } else {
+                    format_number(*limit).to_string()
+                };
+                ChoiceItem {
+                    value: limit.to_string(),
+                    label,
+                    description: None,
+                }
+            })
+            .collect();
+        items.push(ChoiceItem {
+            value: "custom".into(),
+            label: "Custom…".into(),
+            description: None,
+        });
+        items.push(ChoiceItem {
+            value: "cancel".into(),
+            label: "Cancel".into(),
+            description: None,
+        });
+        let Some(value) = self.choose("Context window", items).await else {
+            return;
+        };
+        let limit = match value.as_str() {
+            "cancel" => return,
+            "custom" => match self.prompt_text("context window size", "").await {
+                Some(text) => match text.trim().parse::<u64>() {
+                    Ok(number) if number > 0 => number,
+                    _ => {
+                        self.notice_warning("Not a positive number — context window left unchanged.");
+                        return;
+                    }
+                },
+                None => return,
+            },
+            other => other.parse::<u64>().unwrap_or(128_000),
+        };
+        if update_model_in_custom_provider_json(&self.goose_custom_providers_dir(), provider, model, Some(limit), None, None, None) {
+            self.notice_plain(&format!(
+                "⚙ {model}: context_limit: {}",
+                format_number(limit)
+            ));
+            self.refresh_usage_context_limit();
+        } else {
+            self.notice_warning(&format!("Could not update custom_providers/{provider}.json for {model}."));
+        }
+    }
+
+    /// Modalities chooser: multi-select from the ready-made list plus any
+    /// stored values outside it (those are preserved as-is). `image` in the
+    /// list synchronises `supports_vision` in the JSON.
+    async fn edit_model_modalities(&self, provider: &str, model: &str, current: &[String]) {
+        let mut values: Vec<String> = KNOWN_MODALITIES.iter().map(|name| name.to_string()).collect();
+        for stored in current {
+            if !values.contains(stored) {
+                values.push(stored.clone());
+            }
+        }
+        let check: Vec<String> = current.to_vec();
+        let items: Vec<ChoiceItem> = values
+            .iter()
+            .map(|value| ChoiceItem {
+                value: value.clone(),
+                label: if value == "image" { "image (vision)".into() } else { value.clone() },
+                description: None,
+            })
+            .collect();
+        let Some(selected) = self.choose_multi("Modalities", items, check).await else {
+            return;
+        };
+        let limit: Option<u64> = None;
+        if update_model_in_custom_provider_json(&self.goose_custom_providers_dir(), provider, model, limit, Some(&selected), None, None) {
+            let label = if selected.is_empty() {
+                "none".to_string()
+            } else {
+                selected.join(", ")
+            };
+            self.notice_plain(&format!("⚙ {model}: modalities: {label}"));
+            self.wake.notify_one();
+        } else {
+            self.notice_warning(&format!("Could not update custom_providers/{provider}.json for {model}."));
         }
     }
 
@@ -2244,6 +2810,7 @@ impl ChatSession {
                     Some(context_limit),
                     model.supports_vision,
                     model.supports_reasoning,
+                    model.input_modalities.as_deref(),
                 ) {
                     let mut extra = String::new();
                     if model.supports_vision == Some(true) {
@@ -2251,6 +2818,11 @@ impl ChatSession {
                     }
                     if model.supports_reasoning == Some(true) {
                         extra.push_str(", reasoning: true");
+                    }
+                    if let Some(modalities) = &model.input_modalities {
+                        if !modalities.is_empty() {
+                            extra.push_str(&format!(", modalities: {}", modalities.join(",")));
+                        }
                     }
                     self.notice_plain(&format!(
                         "⚙ Added \"{}\" to {} (context_limit: {}{})",
@@ -2388,15 +2960,26 @@ impl ChatSession {
         write_project_meta(&path, &provider, &model, Some(&key));
     }
 
-    /// Sets live in `<rossii config dir>/sets`.
-    fn sets_dir(&self) -> PathBuf {
+    /// rossii's own config dir (`~/.config/rossii`, legacy fallback, or the
+    /// `with_config_dir` override).
+    fn config_dir(&self) -> PathBuf {
         if let Some(dir) = &self.rossii_config_dir {
-            return dir.join("sets");
+            return dir.clone();
         }
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_default();
-        resolve_config_dir(&home, &ProcessEnv).join("sets")
+        resolve_config_dir(&home, &ProcessEnv)
+    }
+
+    /// `<config dir>/config.json` (local settings + `default_mode`).
+    fn config_path(&self) -> PathBuf {
+        self.config_dir().join("config.json")
+    }
+
+    /// Sets live in `<rossii config dir>/sets`.
+    fn sets_dir(&self) -> PathBuf {
+        self.config_dir().join("sets")
     }
 
     /// Goose's profile (`~/.config/goose/config.yaml`).
